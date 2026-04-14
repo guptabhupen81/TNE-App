@@ -1,0 +1,101 @@
+{
+  "theme": {
+    "archetype": "3 (Pastel & Soft) with Neo-Brutalist Twist",
+    "mode": "light",
+    "colors": {
+      "background": "#FFFDF7",
+      "surface": "#FFFFFF",
+      "primary": "#BDB2FF",
+      "secondary": "#F2C94C",
+      "accent_expense": "#81F499",
+      "text_main": "#0A0A0A",
+      "text_muted": "#52525B",
+      "border": "#0A0A0A",
+      "error": "#FF6B6B",
+      "success": "#81F499"
+    },
+    "typography": {
+      "headings": {
+        "fontFamily": "Clash Display, Outfit, system-ui",
+        "weight": "800",
+        "letterSpacing": "tracking-tight"
+      },
+      "body": {
+        "fontFamily": "Manrope, Inter, system-ui",
+        "weight": "500",
+        "letterSpacing": "tracking-normal"
+      }
+    },
+    "spacing": {
+      "screen_padding": "p-6",
+      "card_padding": "p-5",
+      "item_gap": "gap-4",
+      "section_gap": "gap-8"
+    },
+    "borders_and_shadows": {
+      "border_width": "border-2",
+      "border_radius": "rounded-xl",
+      "shadow": "shadow-[4px_4px_0px_#0A0A0A]"
+    }
+  },
+  "components": {
+    "buttons": {
+      "primary": "bg-[#BDB2FF] text-[#0A0A0A] border-2 border-[#0A0A0A] rounded-xl py-4 px-6 font-black shadow-[4px_4px_0px_#0A0A0A] active:translate-y-1 active:translate-x-1 active:shadow-none",
+      "secondary": "bg-[#F2C94C] text-[#0A0A0A] border-2 border-[#0A0A0A] rounded-xl py-4 px-6 font-black shadow-[4px_4px_0px_#0A0A0A] active:translate-y-1 active:translate-x-1 active:shadow-none",
+      "outline": "bg-[#FFFDF7] text-[#0A0A0A] border-2 border-[#0A0A0A] rounded-xl py-4 px-6 font-black active:translate-y-1 active:translate-x-1"
+    },
+    "inputs": {
+      "text": "bg-white border-2 border-[#0A0A0A] rounded-xl p-4 text-base text-[#0A0A0A] font-medium shadow-[2px_2px_0px_#0A0A0A] focus:shadow-[4px_4px_0px_#0A0A0A]"
+    },
+    "cards": {
+      "task_card": "bg-white border-2 border-[#0A0A0A] rounded-xl p-5 shadow-[4px_4px_0px_#0A0A0A] flex flex-row items-center justify-between",
+      "expense_card": "bg-[#81F499] border-2 border-[#0A0A0A] rounded-xl p-5 shadow-[4px_4px_0px_#0A0A0A] flex flex-row items-center justify-between"
+    },
+    "bottom_navigation": {
+      "container": "bg-[#FFFDF7] border-t-2 border-[#0A0A0A] py-4 px-6 flex justify-around items-center",
+      "active_tab": "text-[#BDB2FF] font-black",
+      "inactive_tab": "text-[#0A0A0A] font-bold"
+    }
+  },
+  "layout_rules": {
+    "general": "Mobile-first layout. Use Safe Area View to prevent overlaps. Core containers must use generously spaced padding (p-6).",
+    "alignment": "Left-align structural text and labels. Center align illustrations in empty states.",
+    "floating_elements": "The task/expense input box must float above the bottom navigation/keyboard with a hard shadow.",
+    "lists": "Use FlatList for task and expense lists. Provide 16px (gap-4) spacing between cards."
+  },
+  "media": {
+    "image_urls": {
+      "onboarding_bg": {
+        "url": "https://static.prod-images.emergentagent.com/jobs/5555d2fd-d7d5-4229-8c52-563757c3ca1e/images/fb290810339a4b7ed448472d992d2a6dd1e22c514c8813d0d0282dfe84b0b92a.png",
+        "description": "Abstract organic shapes, pastel and neo-brutalist onboarding background",
+        "usage": "Use as full-screen background image for Login/OTP and Welcome screens"
+      },
+      "empty_tasks": {
+        "url": "https://static.prod-images.emergentagent.com/jobs/5555d2fd-d7d5-4229-8c52-563757c3ca1e/images/67e3f4320982d8ca4dc21765cf545ce79c3b95213f4fa9579e123dddb6efd4f2.png",
+        "description": "Neo-brutalist illustration of floating blocks for task empty state",
+        "usage": "Use on Pending/Completed Task screens when no tasks exist"
+      },
+      "empty_expenses": {
+        "url": "https://static.prod-images.emergentagent.com/jobs/5555d2fd-d7d5-4229-8c52-563757c3ca1e/images/f22da5bf60f1520a6486c5c028fcb2a893ede05f84992a1c8e7e28a8e0686fc0.png",
+        "description": "Neo-brutalist illustration of floating receipt and coins",
+        "usage": "Use on Expense lists when no expenses are recorded"
+      }
+    },
+    "icons": {
+      "library": "lucide-react-native",
+      "instructions": "All icons must be solid black (color='#0A0A0A') with thick lines (strokeWidth=2.5) to match the neo-brutalist border styles. Standard size: 24."
+    }
+  },
+  "accessibility_and_testing": {
+    "contrast": "Strict adherence to text contrast. Never use light grays. Use #0A0A0A or #52525B for all typography.",
+    "test_ids": "Every interactive element MUST include a 'testID' attribute (e.g., testID='login-submit-button', testID='add-task-input', testID='task-item-checkbox'). React Native uses 'testID' instead of 'data-testid'."
+  },
+  "instructions_to_main_agent": [
+    "This is a React Native Expo application using NativeWind. Apply Tailwind classes as specified in the components section.",
+    "Implement the Neo-Brutalist design language: thick 2px solid #0A0A0A borders, bold pastel colors, and distinct offset shadows (e.g., shadow-[4px_4px_0px_#0A0A0A]). Do NOT use soft, blurry drop-shadows.",
+    "For task and expense creation, build a sticky input component pinned above the keyboard.",
+    "Expense input parsing: The problem statement says '250 food'. The app must dynamically detect the starting number as the amount and the rest as the description.",
+    "To achieve the Neo-brutalist active click effect in React Native, use a Pressable component and change the transform (translate X and Y by 4px) and remove the shadow when pressed down.",
+    "Do NOT build generic generic Shadcn HTML components. Build custom React Native elements (View, Text, Pressable, TextInput) styled via NativeWind."
+  ]
+}
