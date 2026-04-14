@@ -7,10 +7,12 @@ import logging
 import uuid
 import random
 import re
+import asyncio
 from pathlib import Path
 from pydantic import BaseModel, EmailStr
 from typing import List, Optional
 from datetime import datetime, timezone, timedelta
+import resend
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -18,6 +20,10 @@ load_dotenv(ROOT_DIR / '.env')
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
+
+# Resend email setup
+resend.api_key = os.environ.get('RESEND_API_KEY', '')
+SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
 
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
@@ -138,8 +144,37 @@ async def send_otp(req: SendOTPRequest):
         "used": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    logger.info(f"Mock OTP for {req.email}: {otp}")
-    return {"message": "OTP sent successfully", "mock_otp": otp}
+    logger.info(f"OTP for {req.email}: {otp}")
+
+    # Send OTP via Resend email
+    email_sent = False
+    if resend.api_key:
+        try:
+            html_content = f"""
+            <div style="font-family:Arial,sans-serif;max-width:400px;margin:0 auto;padding:24px;border:2px solid #0A0A0A;border-radius:12px;">
+                <h2 style="margin:0 0 8px;color:#0A0A0A;">DailyAssist</h2>
+                <p style="color:#52525B;margin:0 0 20px;">Your verification code is:</p>
+                <div style="background:#BDB2FF;border:2px solid #0A0A0A;border-radius:10px;padding:16px;text-align:center;font-size:32px;font-weight:900;letter-spacing:8px;color:#0A0A0A;">{otp}</div>
+                <p style="color:#52525B;margin:16px 0 0;font-size:13px;">This code expires in 10 minutes.</p>
+            </div>
+            """
+            params = {
+                "from": SENDER_EMAIL,
+                "to": [req.email],
+                "subject": f"DailyAssist - Your OTP is {otp}",
+                "html": html_content,
+            }
+            await asyncio.to_thread(resend.Emails.send, params)
+            email_sent = True
+            logger.info(f"Email sent to {req.email}")
+        except Exception as e:
+            logger.error(f"Failed to send email to {req.email}: {e}")
+
+    return {
+        "message": "OTP sent successfully",
+        "email_sent": email_sent,
+        "mock_otp": otp,
+    }
 
 
 @api_router.post("/auth/verify-otp")

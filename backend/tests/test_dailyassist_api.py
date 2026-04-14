@@ -31,8 +31,10 @@ class TestAuth:
         data = response.json()
         assert "mock_otp" in data, "Response should contain mock_otp"
         assert "message" in data
+        assert "email_sent" in data, "Response should contain email_sent field (Resend integration)"
+        assert isinstance(data["email_sent"], bool), "email_sent should be boolean"
         assert len(data["mock_otp"]) == 6, "OTP should be 6 digits"
-        print(f"✓ OTP sent successfully: {data['mock_otp']}")
+        print(f"✓ OTP sent successfully: {data['mock_otp']}, email_sent: {data['email_sent']}")
 
     def test_verify_otp_and_login(self, api_client, test_user_session):
         """Test OTP verification and session creation"""

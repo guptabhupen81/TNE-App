@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet,
-  KeyboardAvoidingView, Platform, ActivityIndicator, SafeAreaView, Modal, Alert,
+  KeyboardAvoidingView, Platform, ActivityIndicator, SafeAreaView, Modal,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/AuthContext';
@@ -10,6 +10,24 @@ const C = {
   bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C',
   accent: '#81F499', text: '#0A0A0A', muted: '#52525B', border: '#0A0A0A',
   error: '#FF6B6B',
+};
+
+const ASSIGN_COLORS: Record<string, string> = {
+  self: '#BDB2FF',
+  common: '#F2C94C',
+  other: '#81F499',
+};
+
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const fmtDate = (d: string) => {
+  const dt = new Date(d);
+  return `${String(dt.getDate()).padStart(2, '0')}-${MONTHS[dt.getMonth()]}`;
+};
+
+const getAssignColor = (assignedTo: string) => {
+  if (assignedTo === 'self') return ASSIGN_COLORS.self;
+  if (assignedTo === 'common') return ASSIGN_COLORS.common;
+  return ASSIGN_COLORS.other;
 };
 
 interface Task {
@@ -67,11 +85,7 @@ export default function TasksScreen() {
       const res = await apiFetch('/tasks', {
         method: 'POST', body: JSON.stringify({ text, assigned_to: assignedTo }),
       });
-      if (res.ok) {
-        setInputText('');
-        setAssignedTo('self');
-        fetchTasks();
-      }
+      if (res.ok) { setInputText(''); setAssignedTo('self'); fetchTasks(); }
     } catch (e) { console.error(e); }
   };
 
@@ -81,10 +95,7 @@ export default function TasksScreen() {
       const res = await apiFetch('/tasks/complete', {
         method: 'PUT', body: JSON.stringify({ task_ids: Array.from(selectedIds) }),
       });
-      if (res.ok) {
-        setSelectedIds(new Set());
-        fetchTasks();
-      }
+      if (res.ok) { setSelectedIds(new Set()); fetchTasks(); }
     } catch (e) { console.error(e); }
   };
 
@@ -103,14 +114,11 @@ export default function TasksScreen() {
     return c ? c.name : 'Self';
   };
 
-  const formatDate = (d: string) => {
-    const date = new Date(d);
-    return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-  };
-
   const renderTask = ({ item }: { item: Task }) => {
     const isSelected = selectedIds.has(item.task_id);
-    const isSelf = item.created_by === user?.user_id;
+    const dotColor = getAssignColor(item.assigned_to);
+    const dateStr = tab === 'completed' && item.completed_at ? fmtDate(item.completed_at) : fmtDate(item.created_at);
+
     return (
       <TouchableOpacity
         testID={`task-item-${item.task_id}`}
@@ -118,31 +126,21 @@ export default function TasksScreen() {
         onPress={() => tab === 'pending' && toggleSelect(item.task_id)}
         activeOpacity={0.7}
       >
-        <View style={styles.taskLeft}>
-          {tab === 'pending' && (
+        <View style={styles.taskRow}>
+          {tab === 'pending' ? (
             <View testID={`task-checkbox-${item.task_id}`} style={[styles.checkbox, isSelected && styles.checkboxChecked]}>
               {isSelected && <Ionicons name="checkmark" size={16} color={C.text} />}
             </View>
-          )}
-          {tab === 'completed' && (
+          ) : (
             <View style={[styles.checkbox, styles.checkboxDone]}>
               <Ionicons name="checkmark" size={16} color={C.text} />
             </View>
           )}
-          <View style={styles.taskContent}>
-            <Text style={[styles.taskText, tab === 'completed' && styles.taskTextDone]}>{item.text}</Text>
-            <View style={styles.taskMeta}>
-              <Text style={styles.metaText}>
-                {item.assigned_to === 'self' ? 'Self' : item.assigned_to === 'common' ? 'Common' : `For: ${item.assigned_to_name}`}
-              </Text>
-              {!isSelf && <Text style={styles.metaText}> · By: {item.created_by_name}</Text>}
-            </View>
-            <Text style={styles.dateText}>
-              {tab === 'completed' && item.completed_at
-                ? `Completed: ${formatDate(item.completed_at)}`
-                : `Created: ${formatDate(item.created_at)}`}
-            </Text>
-          </View>
+          <View style={[styles.colorDot, { backgroundColor: dotColor }]} />
+          <Text style={[styles.taskText, tab === 'completed' && styles.taskTextDone]} numberOfLines={2}>
+            {item.text}
+          </Text>
+          <Text style={styles.dateLabel}>{dateStr}</Text>
         </View>
       </TouchableOpacity>
     );
@@ -180,6 +178,22 @@ export default function TasksScreen() {
               <Ionicons name="close-circle" size={20} color={C.muted} />
             </TouchableOpacity>
           ) : null}
+        </View>
+
+        {/* Legend */}
+        <View style={styles.legendRow}>
+          <View style={styles.legendItem}>
+            <View style={[styles.legendDot, { backgroundColor: ASSIGN_COLORS.self }]} />
+            <Text style={styles.legendText}>Self</Text>
+          </View>
+          <View style={styles.legendItem}>
+            <View style={[styles.legendDot, { backgroundColor: ASSIGN_COLORS.common }]} />
+            <Text style={styles.legendText}>Common</Text>
+          </View>
+          <View style={styles.legendItem}>
+            <View style={[styles.legendDot, { backgroundColor: ASSIGN_COLORS.other }]} />
+            <Text style={styles.legendText}>Other</Text>
+          </View>
         </View>
 
         {/* Tab Toggle */}
@@ -279,7 +293,10 @@ export default function TasksScreen() {
                   style={[styles.modalOption, assignedTo === opt.id && styles.modalOptionActive]}
                   onPress={() => { setAssignedTo(opt.id); setShowAssign(false); }}
                 >
-                  <Text style={styles.modalOptionText}>{opt.label}</Text>
+                  <View style={styles.modalOptRow}>
+                    <View style={[styles.legendDot, { backgroundColor: getAssignColor(opt.id) }]} />
+                    <Text style={styles.modalOptionText}>{opt.label}</Text>
+                  </View>
                   {assignedTo === opt.id && <Ionicons name="checkmark" size={20} color={C.text} />}
                 </TouchableOpacity>
               ))}
@@ -299,11 +316,15 @@ const styles = StyleSheet.create({
   sortBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.surface, borderWidth: 2, borderColor: C.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, gap: 4 },
   sortText: { fontSize: 13, fontWeight: '700', color: C.text },
   searchWrap: {
-    flexDirection: 'row', alignItems: 'center', marginHorizontal: 20, marginBottom: 12,
+    flexDirection: 'row', alignItems: 'center', marginHorizontal: 20, marginBottom: 8,
     backgroundColor: C.surface, borderWidth: 2, borderColor: C.border, borderRadius: 10,
     paddingHorizontal: 12, gap: 8,
   },
   searchInput: { flex: 1, fontSize: 14, color: C.text, paddingVertical: 10, fontWeight: '500' },
+  legendRow: { flexDirection: 'row', paddingHorizontal: 20, marginBottom: 10, gap: 16 },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  legendDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 1.5, borderColor: C.border },
+  legendText: { fontSize: 12, fontWeight: '600', color: C.muted },
   tabRow: { flexDirection: 'row', marginHorizontal: 20, marginBottom: 12, gap: 8 },
   tabBtn: {
     flex: 1, paddingVertical: 10, borderRadius: 10, borderWidth: 2, borderColor: C.border,
@@ -315,23 +336,21 @@ const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   listContent: { paddingHorizontal: 20, paddingBottom: 16, gap: 10 },
   taskCard: {
-    backgroundColor: C.surface, borderWidth: 2, borderColor: C.border, borderRadius: 12, padding: 14,
+    backgroundColor: C.surface, borderWidth: 2, borderColor: C.border, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12,
     shadowColor: C.border, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
   },
   taskCardSelected: { backgroundColor: '#E8E4FF' },
-  taskLeft: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  taskRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   checkbox: {
     width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: C.border,
-    alignItems: 'center', justifyContent: 'center', marginTop: 2,
+    alignItems: 'center', justifyContent: 'center',
   },
   checkboxChecked: { backgroundColor: C.primary },
   checkboxDone: { backgroundColor: C.accent },
-  taskContent: { flex: 1 },
-  taskText: { fontSize: 15, fontWeight: '600', color: C.text, marginBottom: 4 },
+  colorDot: { width: 10, height: 10, borderRadius: 5, borderWidth: 1.5, borderColor: C.border },
+  taskText: { flex: 1, fontSize: 15, fontWeight: '600', color: C.text },
   taskTextDone: { textDecorationLine: 'line-through', color: C.muted },
-  taskMeta: { flexDirection: 'row', flexWrap: 'wrap' },
-  metaText: { fontSize: 12, color: C.muted, fontWeight: '500' },
-  dateText: { fontSize: 11, color: C.muted, marginTop: 2 },
+  dateLabel: { fontSize: 12, fontWeight: '700', color: C.muted, minWidth: 48, textAlign: 'right' },
   emptyWrap: { alignItems: 'center', paddingTop: 60, gap: 12 },
   emptyText: { fontSize: 15, color: C.muted, fontWeight: '600' },
   completeBtn: {
@@ -365,6 +384,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     paddingVertical: 14, paddingHorizontal: 12, borderRadius: 10, marginBottom: 4,
   },
+  modalOptRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   modalOptionActive: { backgroundColor: C.primary + '33' },
   modalOptionText: { fontSize: 15, fontWeight: '600', color: C.text },
 });
