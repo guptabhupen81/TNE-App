@@ -200,14 +200,14 @@ async def verify_otp(req: VerifyOTPRequest):
         }
         await db.users.insert_one(user)
         user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
-        # Auto-accept pending invitations for this email
+        # Link pending invitations to this user (don't auto-accept)
         pending = await db.invitations.find(
             {"to_email": req.email, "status": "pending"}, {"_id": 0}
         ).to_list(100)
         for inv in pending:
             await db.invitations.update_one(
                 {"invitation_id": inv["invitation_id"]},
-                {"$set": {"to_user_id": user_id, "status": "accepted"}}
+                {"$set": {"to_user_id": user_id}}
             )
 
     session_token = f"session_{uuid.uuid4().hex}"

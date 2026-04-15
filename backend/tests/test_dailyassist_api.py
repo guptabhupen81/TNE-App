@@ -184,6 +184,49 @@ class TestTasks:
         assert data["assigned_to"] == "common"
         assert data["assigned_to_name"] == "Common"
         print(f"✓ Common task created: {data['task_id']}")
+    
+    def test_task_sorting_asc_desc(self, api_client, test_user_session):
+        """Test task sorting returns data in both asc and desc order"""
+        email, otp, session_token, user = test_user_session
+        
+        # Create 2 tasks with slight delay
+        task1_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"SORT_Task_1_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert task1_response.status_code == 200
+        task1_id = task1_response.json()["task_id"]
+        
+        time.sleep(0.1)  # Small delay to ensure different timestamps
+        
+        task2_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"SORT_Task_2_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert task2_response.status_code == 200
+        task2_id = task2_response.json()["task_id"]
+        
+        # Get tasks in ascending order (oldest first)
+        asc_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending&sort=asc",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert asc_response.status_code == 200
+        asc_tasks = asc_response.json()
+        assert isinstance(asc_tasks, list)
+        assert len(asc_tasks) >= 2, "Should have at least 2 tasks"
+        
+        # Get tasks in descending order (newest first)
+        desc_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending&sort=desc",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert desc_response.status_code == 200
+        desc_tasks = desc_response.json()
+        assert isinstance(desc_tasks, list)
+        assert len(desc_tasks) >= 2, "Should have at least 2 tasks"
+        
+        # Both should return data (not empty)
+        assert len(asc_tasks) == len(desc_tasks), "Both sort orders should return same number of tasks"
+        print(f"✓ Task sorting: asc returned {len(asc_tasks)} tasks, desc returned {len(desc_tasks)} tasks")
 
 
 class TestExpenses:
@@ -273,6 +316,49 @@ class TestExpenses:
         updated_ids = [e["expense_id"] for e in updated_expenses]
         assert expense_id in updated_ids
         print(f"✓ Expense toggled to updated and verified persistence")
+    
+    def test_expense_sorting_asc_desc(self, api_client, test_user_session):
+        """Test expense sorting returns data in both asc and desc order"""
+        email, otp, session_token, user = test_user_session
+        
+        # Create 2 expenses with slight delay
+        exp1_response = api_client.post(f"{BASE_URL}/api/expenses",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"100 SORT_Expense_1_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert exp1_response.status_code == 200
+        exp1_id = exp1_response.json()["expense_id"]
+        
+        time.sleep(0.1)  # Small delay to ensure different timestamps
+        
+        exp2_response = api_client.post(f"{BASE_URL}/api/expenses",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"200 SORT_Expense_2_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert exp2_response.status_code == 200
+        exp2_id = exp2_response.json()["expense_id"]
+        
+        # Get expenses in ascending order (oldest first)
+        asc_response = api_client.get(f"{BASE_URL}/api/expenses?status=pending&sort=asc",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert asc_response.status_code == 200
+        asc_expenses = asc_response.json()
+        assert isinstance(asc_expenses, list)
+        assert len(asc_expenses) >= 2, "Should have at least 2 expenses"
+        
+        # Get expenses in descending order (newest first)
+        desc_response = api_client.get(f"{BASE_URL}/api/expenses?status=pending&sort=desc",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert desc_response.status_code == 200
+        desc_expenses = desc_response.json()
+        assert isinstance(desc_expenses, list)
+        assert len(desc_expenses) >= 2, "Should have at least 2 expenses"
+        
+        # Both should return data (not empty)
+        assert len(asc_expenses) == len(desc_expenses), "Both sort orders should return same number of expenses"
+        print(f"✓ Expense sorting: asc returned {len(asc_expenses)} expenses, desc returned {len(desc_expenses)} expenses")
 
 
 class TestInvitations:
@@ -317,8 +403,8 @@ class TestInvitations:
         assert isinstance(data["sent"], list)
         print(f"✓ Retrieved invitations: {len(data['sent'])} sent, {len(data['received'])} received")
 
-    def test_invitation_flow_accept(self, api_client):
-        """Test full invitation flow: send -> receive -> accept"""
+    def test_invitation_flow_new_user_pending(self, api_client):
+        """Test invitation to new user stays pending until explicit accept"""
         # User 1 creates account and sends invitation
         user1_email = f"user1_{int(time.time())}@example.com"
         otp1_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": user1_email})
@@ -329,7 +415,7 @@ class TestInvitations:
         assert verify1_response.status_code == 200
         user1_token = verify1_response.json()["session_token"]
         
-        # User 1 sends invitation to User 2
+        # User 1 sends invitation to User 2 (who doesn't exist yet)
         user2_email = f"user2_{int(time.time())}@example.com"
         invite_response = api_client.post(f"{BASE_URL}/api/invitations",
             headers={"Authorization": f"Bearer {user1_token}"},
@@ -338,7 +424,7 @@ class TestInvitations:
         assert invite_response.status_code == 200
         invitation_id = invite_response.json()["invitation_id"]
         
-        # User 2 creates account
+        # User 2 creates account (signs up)
         otp2_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": user2_email})
         assert otp2_response.status_code == 200
         otp2 = otp2_response.json()["mock_otp"]
@@ -347,20 +433,86 @@ class TestInvitations:
         assert verify2_response.status_code == 200
         user2_token = verify2_response.json()["session_token"]
         
-        # User 2 should see the invitation (auto-accepted on signup)
+        # User 2 should see the invitation as PENDING (not auto-accepted)
         inv_response = api_client.get(f"{BASE_URL}/api/invitations",
             headers={"Authorization": f"Bearer {user2_token}"}
         )
         assert inv_response.status_code == 200
+        invitations = inv_response.json()
+        assert len(invitations["received"]) > 0, "User 2 should see received invitation"
+        received_inv = invitations["received"][0]
+        assert received_inv["status"] == "pending", "Invitation should be pending, not auto-accepted"
+        assert received_inv["invitation_id"] == invitation_id
         
-        # Check connections
+        # Connections should be EMPTY (no auto-accept)
         conn_response = api_client.get(f"{BASE_URL}/api/connections",
             headers={"Authorization": f"Bearer {user2_token}"}
         )
         assert conn_response.status_code == 200
         connections = conn_response.json()
-        assert len(connections) > 0
-        print(f"✓ Invitation flow completed: sent -> auto-accepted on signup -> {len(connections)} connections")
+        assert len(connections) == 0, "No connections until invitation is explicitly accepted"
+        
+        # User 2 accepts the invitation
+        accept_response = api_client.put(f"{BASE_URL}/api/invitations/{invitation_id}/respond",
+            headers={"Authorization": f"Bearer {user2_token}"},
+            json={"action": "accept"}
+        )
+        assert accept_response.status_code == 200
+        assert accept_response.json()["status"] == "accepted"
+        
+        # NOW connections should exist
+        conn_response2 = api_client.get(f"{BASE_URL}/api/connections",
+            headers={"Authorization": f"Bearer {user2_token}"}
+        )
+        assert conn_response2.status_code == 200
+        connections2 = conn_response2.json()
+        assert len(connections2) > 0, "Connection should exist after explicit accept"
+        print(f"✓ Invitation flow: new user signup -> invitation stays pending -> explicit accept -> connection created")
+    
+    def test_invitation_to_existing_user(self, api_client):
+        """Test invitation to existing user appears in their received list"""
+        # User A creates account
+        userA_email = f"userA_{int(time.time())}@example.com"
+        otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
+        assert otpA_response.status_code == 200
+        otpA = otpA_response.json()["mock_otp"]
+        
+        verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
+        assert verifyA_response.status_code == 200
+        userA_token = verifyA_response.json()["session_token"]
+        
+        # User B creates account (already exists)
+        userB_email = f"userB_{int(time.time())}@example.com"
+        otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
+        assert otpB_response.status_code == 200
+        otpB = otpB_response.json()["mock_otp"]
+        
+        verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
+        assert verifyB_response.status_code == 200
+        userB_token = verifyB_response.json()["session_token"]
+        
+        # User A sends invitation to User B (who already exists)
+        invite_response = api_client.post(f"{BASE_URL}/api/invitations",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"to_email": userB_email, "access_type": "full", "scope": "both"}
+        )
+        assert invite_response.status_code == 200
+        invitation_id = invite_response.json()["invitation_id"]
+        
+        # User B should see the invitation in received list
+        invB_response = api_client.get(f"{BASE_URL}/api/invitations",
+            headers={"Authorization": f"Bearer {userB_token}"}
+        )
+        assert invB_response.status_code == 200
+        invitations = invB_response.json()
+        assert len(invitations["received"]) > 0, "User B should see received invitation"
+        
+        # Find the invitation from User A
+        received_inv = next((inv for inv in invitations["received"] if inv["invitation_id"] == invitation_id), None)
+        assert received_inv is not None, "Invitation from User A should be in User B's received list"
+        assert received_inv["status"] == "pending"
+        assert received_inv["from_user_email"] == userA_email
+        print(f"✓ Invitation to existing user: User A invites User B -> User B sees it in received list as pending")
 
 
 class TestSearch:

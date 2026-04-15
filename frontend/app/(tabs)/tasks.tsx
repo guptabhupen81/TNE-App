@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet,
   KeyboardAvoidingView, Platform, ActivityIndicator, SafeAreaView, Modal,
@@ -8,27 +8,13 @@ import { useAuth } from '../../context/AuthContext';
 
 const C = {
   bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C',
-  accent: '#81F499', text: '#0A0A0A', muted: '#52525B', border: '#0A0A0A',
-  error: '#FF6B6B',
+  accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0',
+  borderDark: '#0A0A0A', error: '#FF6B6B',
 };
-
-const ASSIGN_COLORS: Record<string, string> = {
-  self: '#BDB2FF',
-  common: '#F2C94C',
-  other: '#81F499',
-};
-
+const ASSIGN_COLORS = { self: '#BDB2FF', common: '#F2C94C', other: '#81F499' };
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-const fmtDate = (d: string) => {
-  const dt = new Date(d);
-  return `${String(dt.getDate()).padStart(2, '0')}-${MONTHS[dt.getMonth()]}`;
-};
-
-const getAssignColor = (assignedTo: string) => {
-  if (assignedTo === 'self') return ASSIGN_COLORS.self;
-  if (assignedTo === 'common') return ASSIGN_COLORS.common;
-  return ASSIGN_COLORS.other;
-};
+const fmtDate = (d: string) => { const dt = new Date(d); return `${String(dt.getDate()).padStart(2,'0')}-${MONTHS[dt.getMonth()]}`; };
+const getColor = (a: string) => a === 'self' ? ASSIGN_COLORS.self : a === 'common' ? ASSIGN_COLORS.common : ASSIGN_COLORS.other;
 
 interface Task {
   task_id: string; text: string; status: string;
@@ -37,7 +23,7 @@ interface Task {
   created_at: string; completed_at: string | null;
   completed_by_name: string | null;
 }
-interface Connection { user_id: string; name: string; email: string; scope: string; }
+interface Conn { user_id: string; name: string; email: string; scope: string; }
 
 export default function TasksScreen() {
   const { user, apiFetch } = useAuth();
@@ -48,13 +34,14 @@ export default function TasksScreen() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [inputText, setInputText] = useState('');
   const [assignedTo, setAssignedTo] = useState('self');
-  const [connections, setConnections] = useState<Connection[]>([]);
+  const [connections, setConnections] = useState<Conn[]>([]);
   const [showAssign, setShowAssign] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const didMount = useRef(false);
 
-  const fetchTasks = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true); else setLoading(true);
+  const fetchTasks = useCallback(async (opts?: { refresh?: boolean }) => {
+    if (opts?.refresh) setRefreshing(true);
     try {
       const params = searchQuery
         ? `search=${encodeURIComponent(searchQuery)}`
@@ -62,7 +49,7 @@ export default function TasksScreen() {
       const res = await apiFetch(`/tasks?${params}`);
       if (res.ok) setTasks(await res.json());
     } catch (e) { console.error(e); }
-    finally { setLoading(false); setRefreshing(false); }
+    finally { setInitialLoading(false); setRefreshing(false); }
   }, [tab, sortOrder, searchQuery, apiFetch]);
 
   const fetchConnections = useCallback(async () => {
@@ -70,7 +57,7 @@ export default function TasksScreen() {
       const res = await apiFetch('/connections');
       if (res.ok) {
         const data = await res.json();
-        setConnections(data.filter((c: Connection) => c.scope === 'task' || c.scope === 'both'));
+        setConnections(data.filter((c: Conn) => c.scope === 'task' || c.scope === 'both'));
       }
     } catch (e) { console.error(e); }
   }, [apiFetch]);
@@ -79,12 +66,10 @@ export default function TasksScreen() {
   useEffect(() => { fetchConnections(); }, [fetchConnections]);
 
   const createTask = async () => {
-    const text = inputText.trim();
-    if (!text) return;
+    const t = inputText.trim();
+    if (!t) return;
     try {
-      const res = await apiFetch('/tasks', {
-        method: 'POST', body: JSON.stringify({ text, assigned_to: assignedTo }),
-      });
+      const res = await apiFetch('/tasks', { method: 'POST', body: JSON.stringify({ text: t, assigned_to: assignedTo }) });
       if (res.ok) { setInputText(''); setAssignedTo('self'); fetchTasks(); }
     } catch (e) { console.error(e); }
   };
@@ -92,56 +77,44 @@ export default function TasksScreen() {
   const completeSelected = async () => {
     if (selectedIds.size === 0) return;
     try {
-      const res = await apiFetch('/tasks/complete', {
-        method: 'PUT', body: JSON.stringify({ task_ids: Array.from(selectedIds) }),
-      });
+      const res = await apiFetch('/tasks/complete', { method: 'PUT', body: JSON.stringify({ task_ids: Array.from(selectedIds) }) });
       if (res.ok) { setSelectedIds(new Set()); fetchTasks(); }
     } catch (e) { console.error(e); }
   };
 
   const toggleSelect = (id: string) => {
-    setSelectedIds(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
+    setSelectedIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   };
 
   const getAssignLabel = () => {
     if (assignedTo === 'self') return 'Self';
     if (assignedTo === 'common') return 'Common';
-    const c = connections.find(cn => cn.user_id === assignedTo);
-    return c ? c.name : 'Self';
+    return connections.find(c => c.user_id === assignedTo)?.name || 'Self';
   };
 
   const renderTask = ({ item }: { item: Task }) => {
-    const isSelected = selectedIds.has(item.task_id);
-    const dotColor = getAssignColor(item.assigned_to);
-    const dateStr = tab === 'completed' && item.completed_at ? fmtDate(item.completed_at) : fmtDate(item.created_at);
-
+    const sel = selectedIds.has(item.task_id);
+    const dot = getColor(item.assigned_to);
+    const date = tab === 'completed' && item.completed_at ? fmtDate(item.completed_at) : fmtDate(item.created_at);
     return (
       <TouchableOpacity
         testID={`task-item-${item.task_id}`}
-        style={[styles.taskCard, isSelected && styles.taskCardSelected]}
+        style={[styles.row, sel && styles.rowSel]}
         onPress={() => tab === 'pending' && toggleSelect(item.task_id)}
-        activeOpacity={0.7}
+        activeOpacity={0.6}
       >
-        <View style={styles.taskRow}>
-          {tab === 'pending' ? (
-            <View testID={`task-checkbox-${item.task_id}`} style={[styles.checkbox, isSelected && styles.checkboxChecked]}>
-              {isSelected && <Ionicons name="checkmark" size={16} color={C.text} />}
-            </View>
-          ) : (
-            <View style={[styles.checkbox, styles.checkboxDone]}>
-              <Ionicons name="checkmark" size={16} color={C.text} />
-            </View>
-          )}
-          <View style={[styles.colorDot, { backgroundColor: dotColor }]} />
-          <Text style={[styles.taskText, tab === 'completed' && styles.taskTextDone]} numberOfLines={2}>
-            {item.text}
-          </Text>
-          <Text style={styles.dateLabel}>{dateStr}</Text>
-        </View>
+        {tab === 'pending' ? (
+          <View testID={`task-checkbox-${item.task_id}`} style={[styles.chk, sel && styles.chkOn]}>
+            {sel && <Ionicons name="checkmark" size={12} color="#FFF" />}
+          </View>
+        ) : (
+          <View style={[styles.chk, styles.chkDone]}>
+            <Ionicons name="checkmark" size={12} color="#FFF" />
+          </View>
+        )}
+        <View style={[styles.dot, { backgroundColor: dot }]} />
+        <Text style={[styles.rowText, tab === 'completed' && styles.rowTextDone]} numberOfLines={2}>{item.text}</Text>
+        <Text style={styles.rowDate}>{date}</Text>
       </TouchableOpacity>
     );
   };
@@ -149,155 +122,83 @@ export default function TasksScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        {/* Header */}
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>Tasks</Text>
-          <TouchableOpacity
-            testID="task-sort-button"
-            onPress={() => setSortOrder(s => s === 'asc' ? 'desc' : 'asc')}
-            style={styles.sortBtn}
-          >
-            <Ionicons name={sortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} size={18} color={C.text} />
+          <Text style={styles.title}>Tasks</Text>
+          <TouchableOpacity testID="task-sort-button" onPress={() => setSortOrder(s => s === 'asc' ? 'desc' : 'asc')} style={styles.sortBtn}>
+            <Ionicons name={sortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} size={16} color={C.text} />
             <Text style={styles.sortText}>{sortOrder === 'asc' ? 'Oldest' : 'Newest'}</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Search */}
         <View style={styles.searchWrap}>
-          <Ionicons name="search" size={18} color={C.muted} />
-          <TextInput
-            testID="task-search-input"
-            style={styles.searchInput}
-            placeholder="Search tasks..."
-            placeholderTextColor={C.muted}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-          {searchQuery ? (
-            <TouchableOpacity testID="task-search-clear" onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={20} color={C.muted} />
-            </TouchableOpacity>
-          ) : null}
+          <Ionicons name="search" size={16} color={C.muted} />
+          <TextInput testID="task-search-input" style={styles.searchInput} placeholder="Search tasks..." placeholderTextColor={C.muted} value={searchQuery} onChangeText={setSearchQuery} />
+          {searchQuery ? <TouchableOpacity testID="task-search-clear" onPress={() => setSearchQuery('')}><Ionicons name="close-circle" size={18} color={C.muted} /></TouchableOpacity> : null}
         </View>
 
-        {/* Legend */}
-        <View style={styles.legendRow}>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: ASSIGN_COLORS.self }]} />
-            <Text style={styles.legendText}>Self</Text>
-          </View>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: ASSIGN_COLORS.common }]} />
-            <Text style={styles.legendText}>Common</Text>
-          </View>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: ASSIGN_COLORS.other }]} />
-            <Text style={styles.legendText}>Other</Text>
-          </View>
+        <View style={styles.legend}>
+          {[{c: ASSIGN_COLORS.self, l: 'Self'}, {c: ASSIGN_COLORS.common, l: 'Common'}, {c: ASSIGN_COLORS.other, l: 'Other'}].map(i => (
+            <View key={i.l} style={styles.legendItem}><View style={[styles.legendDot, {backgroundColor: i.c}]} /><Text style={styles.legendLabel}>{i.l}</Text></View>
+          ))}
         </View>
 
-        {/* Tab Toggle */}
         <View style={styles.tabRow}>
-          <TouchableOpacity
-            testID="tab-pending"
-            style={[styles.tabBtn, tab === 'pending' && styles.tabBtnActive]}
-            onPress={() => { setTab('pending'); setSelectedIds(new Set()); }}
-          >
-            <Text style={[styles.tabText, tab === 'pending' && styles.tabTextActive]}>Pending</Text>
+          <TouchableOpacity testID="tab-pending" style={[styles.tabBtn, tab === 'pending' && styles.tabOn]} onPress={() => { setTab('pending'); setSelectedIds(new Set()); }}>
+            <Text style={[styles.tabText, tab === 'pending' && styles.tabTextOn]}>Pending</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            testID="tab-completed"
-            style={[styles.tabBtn, tab === 'completed' && styles.tabBtnActive]}
-            onPress={() => { setTab('completed'); setSelectedIds(new Set()); }}
-          >
-            <Text style={[styles.tabText, tab === 'completed' && styles.tabTextActive]}>Completed</Text>
+          <TouchableOpacity testID="tab-completed" style={[styles.tabBtn, tab === 'completed' && styles.tabOn]} onPress={() => { setTab('completed'); setSelectedIds(new Set()); }}>
+            <Text style={[styles.tabText, tab === 'completed' && styles.tabTextOn]}>Completed</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Task List */}
-        {loading ? (
+        {initialLoading ? (
           <View style={styles.center}><ActivityIndicator size="large" color={C.primary} /></View>
         ) : (
           <FlatList
             testID="task-list"
             data={tasks}
-            keyExtractor={item => item.task_id}
+            keyExtractor={i => i.task_id}
             renderItem={renderTask}
             contentContainerStyle={styles.listContent}
             refreshing={refreshing}
-            onRefresh={() => fetchTasks(true)}
+            onRefresh={() => fetchTasks({ refresh: true })}
+            ItemSeparatorComponent={() => <View style={styles.sep} />}
             ListEmptyComponent={
-              <View style={styles.emptyWrap}>
-                <Ionicons name="clipboard-outline" size={48} color={C.muted} />
-                <Text style={styles.emptyText}>
-                  {searchQuery ? 'No tasks match your search' : tab === 'pending' ? 'No pending tasks' : 'No completed tasks'}
-                </Text>
-              </View>
+              <View style={styles.emptyWrap}><Ionicons name="clipboard-outline" size={40} color={C.muted} /><Text style={styles.emptyText}>{searchQuery ? 'No matches' : tab === 'pending' ? 'No pending tasks' : 'No completed tasks'}</Text></View>
             }
           />
         )}
 
-        {/* Complete Selected Button */}
         {selectedIds.size > 0 && (
-          <TouchableOpacity
-            testID="complete-selected-button"
-            style={styles.completeBtn}
-            onPress={completeSelected}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="checkmark-done" size={20} color={C.text} />
-            <Text style={styles.completeBtnText}>Complete ({selectedIds.size})</Text>
+          <TouchableOpacity testID="complete-selected-button" style={styles.actionBtn} onPress={completeSelected} activeOpacity={0.8}>
+            <Ionicons name="checkmark-done" size={18} color="#FFF" />
+            <Text style={styles.actionBtnText}>Complete ({selectedIds.size})</Text>
           </TouchableOpacity>
         )}
 
-        {/* Bottom Input */}
         {tab === 'pending' && (
           <View style={styles.inputBar}>
-            <TouchableOpacity
-              testID="assign-picker-button"
-              style={styles.assignBtn}
-              onPress={() => setShowAssign(true)}
-            >
+            <TouchableOpacity testID="assign-picker-button" style={styles.assignBtn} onPress={() => setShowAssign(true)}>
+              <View style={[styles.assignDot, { backgroundColor: getColor(assignedTo) }]} />
               <Text style={styles.assignLabel} numberOfLines={1}>{getAssignLabel()}</Text>
-              <Ionicons name="chevron-down" size={14} color={C.text} />
+              <Ionicons name="chevron-down" size={12} color={C.muted} />
             </TouchableOpacity>
-            <TextInput
-              testID="task-input"
-              style={styles.taskInput}
-              placeholder="Type a task..."
-              placeholderTextColor={C.muted}
-              value={inputText}
-              onChangeText={setInputText}
-              onSubmitEditing={createTask}
-              returnKeyType="send"
-            />
+            <TextInput testID="task-input" style={styles.taskInput} placeholder="Type a task..." placeholderTextColor={C.muted} value={inputText} onChangeText={setInputText} onSubmitEditing={createTask} returnKeyType="send" />
             <TouchableOpacity testID="task-send-button" style={styles.sendBtn} onPress={createTask}>
-              <Ionicons name="send" size={20} color={C.text} />
+              <Ionicons name="arrow-up" size={18} color="#FFF" />
             </TouchableOpacity>
           </View>
         )}
 
-        {/* Assign Picker Modal */}
         <Modal visible={showAssign} transparent animationType="slide">
           <TouchableOpacity style={styles.modalOverlay} onPress={() => setShowAssign(false)} activeOpacity={1}>
-            <View style={styles.modalContent}>
-              <Text style={styles.modalTitle}>Assign Task To</Text>
-              {[
-                { id: 'self', label: 'Self' },
-                ...connections.map(c => ({ id: c.user_id, label: c.name || c.email })),
-                { id: 'common', label: 'Common (Everyone)' },
-              ].map(opt => (
-                <TouchableOpacity
-                  key={opt.id}
-                  testID={`assign-option-${opt.id}`}
-                  style={[styles.modalOption, assignedTo === opt.id && styles.modalOptionActive]}
-                  onPress={() => { setAssignedTo(opt.id); setShowAssign(false); }}
-                >
-                  <View style={styles.modalOptRow}>
-                    <View style={[styles.legendDot, { backgroundColor: getAssignColor(opt.id) }]} />
-                    <Text style={styles.modalOptionText}>{opt.label}</Text>
-                  </View>
-                  {assignedTo === opt.id && <Ionicons name="checkmark" size={20} color={C.text} />}
+            <View style={styles.modalSheet}>
+              <View style={styles.modalHandle} />
+              <Text style={styles.modalTitle}>Assign To</Text>
+              {[{id:'self',label:'Self'}, ...connections.map(c=>({id:c.user_id,label:c.name||c.email})), {id:'common',label:'Common'}].map(o=>(
+                <TouchableOpacity key={o.id} testID={`assign-option-${o.id}`} style={[styles.modalOpt, assignedTo===o.id && styles.modalOptOn]} onPress={()=>{setAssignedTo(o.id);setShowAssign(false);}}>
+                  <View style={styles.modalOptLeft}><View style={[styles.legendDot,{backgroundColor:getColor(o.id)}]} /><Text style={styles.modalOptText}>{o.label}</Text></View>
+                  {assignedTo===o.id && <Ionicons name="checkmark" size={18} color={C.text} />}
                 </TouchableOpacity>
               ))}
             </View>
@@ -311,80 +212,49 @@ export default function TasksScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: C.bg },
   flex: { flex: 1 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
-  headerTitle: { fontSize: 28, fontWeight: '900', color: C.text },
-  sortBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.surface, borderWidth: 2, borderColor: C.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, gap: 4 },
-  sortText: { fontSize: 13, fontWeight: '700', color: C.text },
-  searchWrap: {
-    flexDirection: 'row', alignItems: 'center', marginHorizontal: 20, marginBottom: 8,
-    backgroundColor: C.surface, borderWidth: 2, borderColor: C.border, borderRadius: 10,
-    paddingHorizontal: 12, gap: 8,
-  },
-  searchInput: { flex: 1, fontSize: 14, color: C.text, paddingVertical: 10, fontWeight: '500' },
-  legendRow: { flexDirection: 'row', paddingHorizontal: 20, marginBottom: 10, gap: 16 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 14, paddingBottom: 6 },
+  title: { fontSize: 24, fontWeight: '800', color: C.text },
+  sortBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#F0F0F0' },
+  sortText: { fontSize: 12, fontWeight: '600', color: C.text },
+  searchWrap: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 20, marginBottom: 6, backgroundColor: '#F5F5F5', borderRadius: 10, paddingHorizontal: 12, gap: 8 },
+  searchInput: { flex: 1, fontSize: 14, color: C.text, paddingVertical: 9, fontWeight: '500' },
+  legend: { flexDirection: 'row', paddingHorizontal: 20, marginBottom: 8, gap: 14 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  legendDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 1.5, borderColor: C.border },
-  legendText: { fontSize: 12, fontWeight: '600', color: C.muted },
-  tabRow: { flexDirection: 'row', marginHorizontal: 20, marginBottom: 12, gap: 8 },
-  tabBtn: {
-    flex: 1, paddingVertical: 10, borderRadius: 10, borderWidth: 2, borderColor: C.border,
-    backgroundColor: C.surface, alignItems: 'center',
-  },
-  tabBtnActive: { backgroundColor: C.primary, shadowColor: C.border, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 4 },
-  tabText: { fontSize: 14, fontWeight: '700', color: C.muted },
-  tabTextActive: { color: C.text },
+  legendDot: { width: 10, height: 10, borderRadius: 5 },
+  legendLabel: { fontSize: 11, fontWeight: '600', color: C.muted },
+  tabRow: { flexDirection: 'row', marginHorizontal: 20, marginBottom: 8, backgroundColor: '#F0F0F0', borderRadius: 10, padding: 3 },
+  tabBtn: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
+  tabOn: { backgroundColor: C.primary },
+  tabText: { fontSize: 13, fontWeight: '700', color: C.muted },
+  tabTextOn: { color: C.text },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  listContent: { paddingHorizontal: 20, paddingBottom: 16, gap: 10 },
-  taskCard: {
-    backgroundColor: C.surface, borderWidth: 2, borderColor: C.border, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12,
-    shadowColor: C.border, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 3,
-  },
-  taskCardSelected: { backgroundColor: '#E8E4FF' },
-  taskRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  checkbox: {
-    width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: C.border,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  checkboxChecked: { backgroundColor: C.primary },
-  checkboxDone: { backgroundColor: C.accent },
-  colorDot: { width: 10, height: 10, borderRadius: 5, borderWidth: 1.5, borderColor: C.border },
-  taskText: { flex: 1, fontSize: 15, fontWeight: '600', color: C.text },
-  taskTextDone: { textDecorationLine: 'line-through', color: C.muted },
-  dateLabel: { fontSize: 12, fontWeight: '700', color: C.muted, minWidth: 48, textAlign: 'right' },
-  emptyWrap: { alignItems: 'center', paddingTop: 60, gap: 12 },
-  emptyText: { fontSize: 15, color: C.muted, fontWeight: '600' },
-  completeBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-    marginHorizontal: 20, marginBottom: 8, paddingVertical: 14,
-    backgroundColor: C.accent, borderWidth: 2, borderColor: C.border, borderRadius: 12,
-    shadowColor: C.border, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 4,
-  },
-  completeBtnText: { fontSize: 15, fontWeight: '800', color: C.text },
-  inputBar: {
-    flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10,
-    borderTopWidth: 2, borderTopColor: C.border, backgroundColor: C.surface, gap: 8,
-  },
-  assignBtn: {
-    flexDirection: 'row', alignItems: 'center', backgroundColor: C.secondary, borderWidth: 2,
-    borderColor: C.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, gap: 4, maxWidth: 100,
-  },
-  assignLabel: { fontSize: 12, fontWeight: '700', color: C.text },
-  taskInput: { flex: 1, fontSize: 15, color: C.text, backgroundColor: C.bg, borderWidth: 2, borderColor: C.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontWeight: '500' },
-  sendBtn: {
-    width: 44, height: 44, borderRadius: 10, backgroundColor: C.primary, borderWidth: 2,
-    borderColor: C.border, alignItems: 'center', justifyContent: 'center',
-  },
-  modalOverlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' },
-  modalContent: {
-    backgroundColor: C.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20,
-    borderWidth: 2, borderColor: C.border, padding: 24, paddingBottom: 40,
-  },
-  modalTitle: { fontSize: 18, fontWeight: '800', color: C.text, marginBottom: 16 },
-  modalOption: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    paddingVertical: 14, paddingHorizontal: 12, borderRadius: 10, marginBottom: 4,
-  },
-  modalOptRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  modalOptionActive: { backgroundColor: C.primary + '33' },
-  modalOptionText: { fontSize: 15, fontWeight: '600', color: C.text },
+  listContent: { paddingHorizontal: 20, paddingBottom: 12 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, gap: 10 },
+  rowSel: { backgroundColor: '#F0EEFF', marginHorizontal: -8, paddingHorizontal: 8, borderRadius: 8 },
+  chk: { width: 18, height: 18, borderRadius: 4, borderWidth: 1.5, borderColor: '#CCC', alignItems: 'center', justifyContent: 'center' },
+  chkOn: { backgroundColor: C.primary, borderColor: C.primary },
+  chkDone: { backgroundColor: C.accent, borderColor: C.accent },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  rowText: { flex: 1, fontSize: 14, fontWeight: '500', color: C.text },
+  rowTextDone: { textDecorationLine: 'line-through', color: C.muted },
+  rowDate: { fontSize: 12, fontWeight: '500', color: C.muted },
+  sep: { height: 1, backgroundColor: C.border },
+  emptyWrap: { alignItems: 'center', paddingTop: 60, gap: 10 },
+  emptyText: { fontSize: 14, color: C.muted, fontWeight: '500' },
+  actionBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginHorizontal: 20, marginBottom: 6, paddingVertical: 12, backgroundColor: C.text, borderRadius: 10 },
+  actionBtnText: { fontSize: 14, fontWeight: '700', color: '#FFF' },
+  inputBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1, borderTopColor: C.border, backgroundColor: C.surface, gap: 8 },
+  assignBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, backgroundColor: '#F5F5F5' },
+  assignDot: { width: 8, height: 8, borderRadius: 4 },
+  assignLabel: { fontSize: 12, fontWeight: '600', color: C.text, maxWidth: 60 },
+  taskInput: { flex: 1, fontSize: 14, color: C.text, backgroundColor: '#F5F5F5', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, fontWeight: '500' },
+  sendBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.text, alignItems: 'center', justifyContent: 'center' },
+  modalOverlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.3)' },
+  modalSheet: { backgroundColor: C.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, paddingBottom: 36 },
+  modalHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#DDD', alignSelf: 'center', marginBottom: 16 },
+  modalTitle: { fontSize: 16, fontWeight: '700', color: C.text, marginBottom: 12 },
+  modalOpt: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 13, paddingHorizontal: 10, borderRadius: 8, marginBottom: 2 },
+  modalOptOn: { backgroundColor: '#F0EEFF' },
+  modalOptLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  modalOptText: { fontSize: 15, fontWeight: '500', color: C.text },
 });
