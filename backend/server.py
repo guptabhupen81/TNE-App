@@ -261,8 +261,6 @@ async def get_tasks(request: Request, status: str = "pending", sort: str = "asc"
             {"assigned_to": "common", "created_by": {"$in": task_conn_ids}},
         ]
     }
-    if task_conn_ids:
-        query_filter["$or"].append({"created_by": {"$in": task_conn_ids}})
 
     if search:
         query_filter["text"] = {"$regex": search, "$options": "i"}
@@ -336,8 +334,6 @@ async def get_expenses(request: Request, status: str = "pending", sort: str = "d
             {"assigned_to": user_id},
         ]
     }
-    if exp_conn_ids:
-        query_filter["$or"].append({"created_by": {"$in": exp_conn_ids}})
 
     if search:
         query_filter["$or"] = [

@@ -515,6 +515,258 @@ class TestInvitations:
         print(f"✓ Invitation to existing user: User A invites User B -> User B sees it in received list as pending")
 
 
+class TestTaskVisibility:
+    """Task visibility tests - User A should NOT see User B's self-tasks"""
+    
+    def test_user_cannot_see_other_user_self_tasks(self, api_client):
+        """CRITICAL: User A should NOT see User B's self-tasks"""
+        # Create User A
+        userA_email = f"userA_visibility_{int(time.time())}@example.com"
+        otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
+        assert otpA_response.status_code == 200
+        otpA = otpA_response.json()["mock_otp"]
+        verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
+        assert verifyA_response.status_code == 200
+        userA_token = verifyA_response.json()["session_token"]
+        userA_id = verifyA_response.json()["user"]["user_id"]
+        
+        # Create User B
+        userB_email = f"userB_visibility_{int(time.time())}@example.com"
+        otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
+        assert otpB_response.status_code == 200
+        otpB = otpB_response.json()["mock_otp"]
+        verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
+        assert verifyB_response.status_code == 200
+        userB_token = verifyB_response.json()["session_token"]
+        userB_id = verifyB_response.json()["user"]["user_id"]
+        
+        # User B creates a SELF task
+        userB_task_text = f"UserB_SELF_Task_{int(time.time())}"
+        taskB_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"text": userB_task_text, "assigned_to": "self"}
+        )
+        assert taskB_response.status_code == 200
+        taskB_id = taskB_response.json()["task_id"]
+        
+        # User A gets their tasks - should NOT see User B's self-task
+        tasksA_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending",
+            headers={"Authorization": f"Bearer {userA_token}"}
+        )
+        assert tasksA_response.status_code == 200
+        tasksA = tasksA_response.json()
+        taskA_ids = [t["task_id"] for t in tasksA]
+        
+        assert taskB_id not in taskA_ids, f"CRITICAL BUG: User A can see User B's self-task! Task IDs in User A's list: {taskA_ids}"
+        print(f"✓ PASS: User A cannot see User B's self-task (task_id: {taskB_id})")
+    
+    def test_user_can_see_tasks_assigned_to_them(self, api_client):
+        """User A should see tasks assigned to them by User B"""
+        # Create User A and User B
+        userA_email = f"userA_assigned_{int(time.time())}@example.com"
+        otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
+        assert otpA_response.status_code == 200
+        otpA = otpA_response.json()["mock_otp"]
+        verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
+        assert verifyA_response.status_code == 200
+        userA_token = verifyA_response.json()["session_token"]
+        userA_id = verifyA_response.json()["user"]["user_id"]
+        
+        userB_email = f"userB_assigned_{int(time.time())}@example.com"
+        otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
+        assert otpB_response.status_code == 200
+        otpB = otpB_response.json()["mock_otp"]
+        verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
+        assert verifyB_response.status_code == 200
+        userB_token = verifyB_response.json()["session_token"]
+        userB_id = verifyB_response.json()["user"]["user_id"]
+        
+        # User B creates invitation to User A and User A accepts
+        invite_response = api_client.post(f"{BASE_URL}/api/invitations",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"to_email": userA_email, "access_type": "full", "scope": "task"}
+        )
+        assert invite_response.status_code == 200
+        invitation_id = invite_response.json()["invitation_id"]
+        
+        accept_response = api_client.put(f"{BASE_URL}/api/invitations/{invitation_id}/respond",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"action": "accept"}
+        )
+        assert accept_response.status_code == 200
+        
+        # User B creates a task assigned to User A
+        task_text = f"Task_for_UserA_{int(time.time())}"
+        taskB_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"text": task_text, "assigned_to": userA_id}
+        )
+        assert taskB_response.status_code == 200
+        task_id = taskB_response.json()["task_id"]
+        
+        # User A gets their tasks - SHOULD see the task assigned to them
+        tasksA_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending",
+            headers={"Authorization": f"Bearer {userA_token}"}
+        )
+        assert tasksA_response.status_code == 200
+        tasksA = tasksA_response.json()
+        taskA_ids = [t["task_id"] for t in tasksA]
+        
+        assert task_id in taskA_ids, f"BUG: User A cannot see task assigned to them! Task ID: {task_id}, User A's tasks: {taskA_ids}"
+        print(f"✓ PASS: User A can see task assigned to them by User B (task_id: {task_id})")
+    
+    def test_common_tasks_visible_to_connections(self, api_client):
+        """Common tasks from connections should be visible"""
+        # Create User A and User B
+        userA_email = f"userA_common_{int(time.time())}@example.com"
+        otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
+        assert otpA_response.status_code == 200
+        otpA = otpA_response.json()["mock_otp"]
+        verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
+        assert verifyA_response.status_code == 200
+        userA_token = verifyA_response.json()["session_token"]
+        
+        userB_email = f"userB_common_{int(time.time())}@example.com"
+        otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
+        assert otpB_response.status_code == 200
+        otpB = otpB_response.json()["mock_otp"]
+        verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
+        assert verifyB_response.status_code == 200
+        userB_token = verifyB_response.json()["session_token"]
+        
+        # User A invites User B and User B accepts
+        invite_response = api_client.post(f"{BASE_URL}/api/invitations",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"to_email": userB_email, "access_type": "full", "scope": "task"}
+        )
+        assert invite_response.status_code == 200
+        invitation_id = invite_response.json()["invitation_id"]
+        
+        accept_response = api_client.put(f"{BASE_URL}/api/invitations/{invitation_id}/respond",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"action": "accept"}
+        )
+        assert accept_response.status_code == 200
+        
+        # User A creates a COMMON task
+        common_task_text = f"Common_Task_{int(time.time())}"
+        taskA_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"text": common_task_text, "assigned_to": "common"}
+        )
+        assert taskA_response.status_code == 200
+        common_task_id = taskA_response.json()["task_id"]
+        
+        # User B gets their tasks - SHOULD see the common task from User A (they're connected)
+        tasksB_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending",
+            headers={"Authorization": f"Bearer {userB_token}"}
+        )
+        assert tasksB_response.status_code == 200
+        tasksB = tasksB_response.json()
+        taskB_ids = [t["task_id"] for t in tasksB]
+        
+        assert common_task_id in taskB_ids, f"BUG: User B cannot see common task from connected User A! Task ID: {common_task_id}, User B's tasks: {taskB_ids}"
+        print(f"✓ PASS: User B can see common task from connected User A (task_id: {common_task_id})")
+
+
+class TestExpenseVisibility:
+    """Expense visibility tests - similar to tasks but no 'common' option"""
+    
+    def test_user_cannot_see_other_user_self_expenses(self, api_client):
+        """CRITICAL: User A should NOT see User B's self-expenses"""
+        # Create User A
+        userA_email = f"userA_exp_vis_{int(time.time())}@example.com"
+        otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
+        assert otpA_response.status_code == 200
+        otpA = otpA_response.json()["mock_otp"]
+        verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
+        assert verifyA_response.status_code == 200
+        userA_token = verifyA_response.json()["session_token"]
+        
+        # Create User B
+        userB_email = f"userB_exp_vis_{int(time.time())}@example.com"
+        otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
+        assert otpB_response.status_code == 200
+        otpB = otpB_response.json()["mock_otp"]
+        verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
+        assert verifyB_response.status_code == 200
+        userB_token = verifyB_response.json()["session_token"]
+        
+        # User B creates a SELF expense
+        userB_expense_text = f"500 UserB_SELF_Expense_{int(time.time())}"
+        expB_response = api_client.post(f"{BASE_URL}/api/expenses",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"text": userB_expense_text, "assigned_to": "self"}
+        )
+        assert expB_response.status_code == 200
+        expB_id = expB_response.json()["expense_id"]
+        
+        # User A gets their expenses - should NOT see User B's self-expense
+        expensesA_response = api_client.get(f"{BASE_URL}/api/expenses?status=pending",
+            headers={"Authorization": f"Bearer {userA_token}"}
+        )
+        assert expensesA_response.status_code == 200
+        expensesA = expensesA_response.json()
+        expenseA_ids = [e["expense_id"] for e in expensesA]
+        
+        assert expB_id not in expenseA_ids, f"CRITICAL BUG: User A can see User B's self-expense! Expense IDs in User A's list: {expenseA_ids}"
+        print(f"✓ PASS: User A cannot see User B's self-expense (expense_id: {expB_id})")
+    
+    def test_user_can_see_expenses_assigned_to_them(self, api_client):
+        """User A should see expenses assigned to them by User B"""
+        # Create User A and User B
+        userA_email = f"userA_exp_assigned_{int(time.time())}@example.com"
+        otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
+        assert otpA_response.status_code == 200
+        otpA = otpA_response.json()["mock_otp"]
+        verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
+        assert verifyA_response.status_code == 200
+        userA_token = verifyA_response.json()["session_token"]
+        userA_id = verifyA_response.json()["user"]["user_id"]
+        
+        userB_email = f"userB_exp_assigned_{int(time.time())}@example.com"
+        otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
+        assert otpB_response.status_code == 200
+        otpB = otpB_response.json()["mock_otp"]
+        verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
+        assert verifyB_response.status_code == 200
+        userB_token = verifyB_response.json()["session_token"]
+        
+        # User B invites User A and User A accepts
+        invite_response = api_client.post(f"{BASE_URL}/api/invitations",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"to_email": userA_email, "access_type": "full", "scope": "expense"}
+        )
+        assert invite_response.status_code == 200
+        invitation_id = invite_response.json()["invitation_id"]
+        
+        accept_response = api_client.put(f"{BASE_URL}/api/invitations/{invitation_id}/respond",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"action": "accept"}
+        )
+        assert accept_response.status_code == 200
+        
+        # User B creates an expense assigned to User A
+        expense_text = f"750 Expense_for_UserA_{int(time.time())}"
+        expB_response = api_client.post(f"{BASE_URL}/api/expenses",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"text": expense_text, "assigned_to": userA_id}
+        )
+        assert expB_response.status_code == 200
+        expense_id = expB_response.json()["expense_id"]
+        
+        # User A gets their expenses - SHOULD see the expense assigned to them
+        expensesA_response = api_client.get(f"{BASE_URL}/api/expenses?status=pending",
+            headers={"Authorization": f"Bearer {userA_token}"}
+        )
+        assert expensesA_response.status_code == 200
+        expensesA = expensesA_response.json()
+        expenseA_ids = [e["expense_id"] for e in expensesA]
+        
+        assert expense_id in expenseA_ids, f"BUG: User A cannot see expense assigned to them! Expense ID: {expense_id}, User A's expenses: {expenseA_ids}"
+        print(f"✓ PASS: User A can see expense assigned to them by User B (expense_id: {expense_id})")
+
+
 class TestSearch:
     """Search functionality tests"""
 

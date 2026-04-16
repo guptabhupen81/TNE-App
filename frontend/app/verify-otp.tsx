@@ -1,16 +1,10 @@
-import React, { useState, useRef } from 'react';
-import {
-  View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingView,
-  Platform, ActivityIndicator, SafeAreaView, ScrollView,
-} from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, SafeAreaView, ScrollView } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuth } from '../context/AuthContext';
 import { Ionicons } from '@expo/vector-icons';
 
-const COLORS = {
-  bg: '#FFFDF7', surface: '#FFFFFF', primary: '#BDB2FF', secondary: '#F2C94C',
-  text: '#0A0A0A', muted: '#52525B', border: '#0A0A0A', error: '#FF6B6B', success: '#81F499',
-};
+const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0', error: '#FF6B6B' };
 
 export default function VerifyOTPScreen() {
   const { email, mockOtp } = useLocalSearchParams<{ email: string; mockOtp: string }>();
@@ -21,80 +15,37 @@ export default function VerifyOTPScreen() {
   const router = useRouter();
 
   const handleVerify = async () => {
-    if (otp.length !== 6) {
-      setError('Please enter a 6-digit OTP');
-      return;
-    }
-    setLoading(true);
-    setError('');
+    if (otp.length !== 6) { setError('Please enter a 6-digit OTP'); return; }
+    setLoading(true); setError('');
     try {
       const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
-      const res = await fetch(`${BACKEND_URL}/api/auth/verify-otp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, otp }),
-      });
+      const res = await fetch(`${BACKEND_URL}/api/auth/verify-otp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, otp }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Verification failed');
       await login(data.session_token, data.user);
-    } catch (e: any) {
-      setError(e.message || 'Verification failed');
-    } finally {
-      setLoading(false);
-    }
+    } catch (e: any) { setError(e.message || 'Verification failed'); }
+    finally { setLoading(false); }
   };
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-          <TouchableOpacity testID="back-button" onPress={() => router.back()} style={styles.backBtn}>
-            <Ionicons name="arrow-back" size={24} color={COLORS.text} />
-          </TouchableOpacity>
-
-          <View style={styles.header}>
-            <View style={styles.iconBox}>
-              <Ionicons name="shield-checkmark" size={32} color={COLORS.text} />
-            </View>
-            <Text style={styles.title}>Verify Email</Text>
-            <Text style={styles.subtitle}>Enter the code sent to</Text>
-            <Text style={styles.email}>{email}</Text>
+    <SafeAreaView style={s.safe}>
+      <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled">
+          <TouchableOpacity testID="back-button" onPress={() => router.back()} style={s.backBtn}><Ionicons name="arrow-back" size={22} color={C.text} /></TouchableOpacity>
+          <View style={s.header}>
+            <View style={s.iconBox}><Ionicons name="shield-checkmark" size={26} color={C.text} /></View>
+            <Text style={s.title}>Verify Email</Text>
+            <Text style={s.subtitle}>Enter the code sent to</Text>
+            <Text style={s.email}>{email}</Text>
           </View>
-
-          <View style={styles.card}>
+          <View style={s.form}>
             {mockOtp ? (
-              <View style={styles.mockBanner}>
-                <Ionicons name="information-circle" size={18} color={COLORS.text} />
-                <Text style={styles.mockText}>Mock OTP: <Text style={styles.mockCode}>{mockOtp}</Text></Text>
-              </View>
+              <View style={s.mockBanner}><Ionicons name="information-circle" size={16} color={C.text} /><Text style={s.mockText}>Mock OTP: <Text style={s.mockCode}>{mockOtp}</Text></Text></View>
             ) : null}
-
-            <TextInput
-              testID="otp-input"
-              style={styles.otpInput}
-              placeholder="000000"
-              placeholderTextColor={COLORS.muted}
-              value={otp}
-              onChangeText={(t) => setOtp(t.replace(/[^0-9]/g, '').slice(0, 6))}
-              keyboardType="number-pad"
-              maxLength={6}
-              textAlign="center"
-            />
-
-            {error ? <Text testID="otp-error" style={styles.error}>{error}</Text> : null}
-
-            <TouchableOpacity
-              testID="verify-otp-button"
-              style={[styles.button, loading && styles.buttonDisabled]}
-              onPress={handleVerify}
-              disabled={loading}
-              activeOpacity={0.8}
-            >
-              {loading ? (
-                <ActivityIndicator color={COLORS.text} />
-              ) : (
-                <Text style={styles.buttonText}>Verify & Continue</Text>
-              )}
+            <TextInput testID="otp-input" style={s.otpInput} placeholder="000000" placeholderTextColor={C.muted} value={otp} onChangeText={(t) => setOtp(t.replace(/[^0-9]/g, '').slice(0, 6))} keyboardType="number-pad" maxLength={6} textAlign="center" />
+            {error ? <Text testID="otp-error" style={s.error}>{error}</Text> : null}
+            <TouchableOpacity testID="verify-otp-button" style={[s.btn, loading && s.btnOff]} onPress={handleVerify} disabled={loading} activeOpacity={0.7}>
+              {loading ? <ActivityIndicator color="#FFF" /> : <Text style={s.btnText}>Verify & Continue</Text>}
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -103,43 +54,22 @@ export default function VerifyOTPScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: COLORS.bg },
-  flex: { flex: 1 },
-  container: { flexGrow: 1, padding: 24, justifyContent: 'center' },
+const s = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: C.bg }, flex: { flex: 1 },
+  scroll: { flexGrow: 1, padding: 24, justifyContent: 'center' },
   backBtn: { position: 'absolute', top: 16, left: 0, padding: 8 },
-  header: { alignItems: 'center', marginBottom: 32 },
-  iconBox: {
-    width: 64, height: 64, borderRadius: 16, backgroundColor: COLORS.success,
-    borderWidth: 2, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center',
-    shadowColor: COLORS.border, shadowOffset: { width: 3, height: 3 }, shadowOpacity: 1, shadowRadius: 0, elevation: 4,
-    marginBottom: 16,
-  },
-  title: { fontSize: 28, fontWeight: '900', color: COLORS.text },
-  subtitle: { fontSize: 14, color: COLORS.muted, marginTop: 8 },
-  email: { fontSize: 15, fontWeight: '700', color: COLORS.text, marginTop: 4 },
-  card: {
-    backgroundColor: COLORS.surface, borderWidth: 2, borderColor: COLORS.border, borderRadius: 16, padding: 24,
-    shadowColor: COLORS.border, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 6,
-  },
-  mockBanner: {
-    flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.secondary, borderWidth: 2,
-    borderColor: COLORS.border, borderRadius: 10, padding: 12, marginBottom: 20, gap: 8,
-  },
-  mockText: { fontSize: 14, fontWeight: '600', color: COLORS.text },
-  mockCode: { fontSize: 18, fontWeight: '900', letterSpacing: 2 },
-  otpInput: {
-    fontSize: 32, fontWeight: '900', letterSpacing: 12, color: COLORS.text,
-    backgroundColor: COLORS.bg, borderWidth: 2, borderColor: COLORS.border, borderRadius: 12,
-    paddingVertical: 16, paddingHorizontal: 20, marginBottom: 16,
-    shadowColor: COLORS.border, shadowOffset: { width: 2, height: 2 }, shadowOpacity: 1, shadowRadius: 0, elevation: 2,
-  },
-  error: { color: COLORS.error, fontSize: 13, marginBottom: 12, fontWeight: '600', textAlign: 'center' },
-  button: {
-    backgroundColor: COLORS.primary, borderWidth: 2, borderColor: COLORS.border, borderRadius: 12, paddingVertical: 16,
-    alignItems: 'center',
-    shadowColor: COLORS.border, shadowOffset: { width: 4, height: 4 }, shadowOpacity: 1, shadowRadius: 0, elevation: 4,
-  },
-  buttonDisabled: { opacity: 0.7 },
-  buttonText: { fontSize: 16, fontWeight: '900', color: COLORS.text },
+  header: { alignItems: 'center', marginBottom: 28 },
+  iconBox: { width: 52, height: 52, borderRadius: 14, backgroundColor: C.accent, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
+  title: { fontSize: 24, fontWeight: '800', color: C.text },
+  subtitle: { fontSize: 13, color: C.muted, marginTop: 6 },
+  email: { fontSize: 14, fontWeight: '700', color: C.text, marginTop: 2 },
+  form: { backgroundColor: C.surface, borderRadius: 16, padding: 24, borderWidth: 1, borderColor: C.border },
+  mockBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.secondary, borderRadius: 8, padding: 10, marginBottom: 16, gap: 6 },
+  mockText: { fontSize: 13, fontWeight: '500', color: C.text },
+  mockCode: { fontSize: 16, fontWeight: '800', letterSpacing: 2 },
+  otpInput: { fontSize: 28, fontWeight: '800', letterSpacing: 10, color: C.text, backgroundColor: '#F5F5F5', borderRadius: 10, paddingVertical: 14, paddingHorizontal: 20, marginBottom: 14 },
+  error: { color: C.error, fontSize: 13, marginBottom: 10, fontWeight: '600', textAlign: 'center' },
+  btn: { backgroundColor: C.text, borderRadius: 10, paddingVertical: 14, alignItems: 'center' },
+  btnOff: { opacity: 0.6 },
+  btnText: { fontSize: 15, fontWeight: '700', color: '#FFF' },
 });
