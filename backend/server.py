@@ -248,7 +248,7 @@ async def update_profile(req: UpdateProfileRequest, request: Request):
 
 # ─── Task Routes ──────────────────────────────────────────────────────────────
 @api_router.get("/tasks")
-async def get_tasks(request: Request, status: str = "pending", sort: str = "asc", search: str = ""):
+async def get_tasks(request: Request, status: str = "pending", sort: str = "asc", search: str = "", filter: str = ""):
     user = await get_current_user(request)
     user_id = user["user_id"]
     connections = await get_connections(user_id)
@@ -261,6 +261,18 @@ async def get_tasks(request: Request, status: str = "pending", sort: str = "asc"
             {"assigned_to": "common", "created_by": {"$in": task_conn_ids}},
         ]
     }
+
+    # Apply assignment filter
+    if filter == "self":
+        query_filter["assigned_to"] = "self"
+    elif filter == "common":
+        query_filter["assigned_to"] = "common"
+    elif filter and filter not in ("", "all"):
+        query_filter["$or"] = [
+            {"assigned_to": filter, "created_by": user_id},
+            {"assigned_to": user_id, "created_by": filter},
+            {"assigned_to": filter, "created_by": {"$in": task_conn_ids}},
+        ]
 
     if search:
         query_filter["text"] = {"$regex": search, "$options": "i"}
@@ -322,7 +334,7 @@ async def complete_tasks(req: BulkCompleteRequest, request: Request):
 
 # ─── Expense Routes ──────────────────────────────────────────────────────────
 @api_router.get("/expenses")
-async def get_expenses(request: Request, status: str = "pending", sort: str = "desc", search: str = ""):
+async def get_expenses(request: Request, status: str = "pending", sort: str = "desc", search: str = "", filter: str = ""):
     user = await get_current_user(request)
     user_id = user["user_id"]
     connections = await get_connections(user_id)
@@ -334,6 +346,15 @@ async def get_expenses(request: Request, status: str = "pending", sort: str = "d
             {"assigned_to": user_id},
         ]
     }
+
+    # Apply assignment filter
+    if filter == "self":
+        query_filter["assigned_to"] = "self"
+    elif filter and filter not in ("", "all"):
+        query_filter["$or"] = [
+            {"assigned_to": filter, "created_by": user_id},
+            {"assigned_to": user_id, "created_by": filter},
+        ]
 
     if search:
         query_filter["$or"] = [

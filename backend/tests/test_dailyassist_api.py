@@ -820,6 +820,355 @@ class TestSearch:
         print(f"✓ Search found expense: {unique_purpose}")
 
 
+
+class TestTaskFilters:
+    """Task filter functionality tests - NEW FEATURE"""
+    
+    def test_filter_self_tasks(self, api_client, test_user_session):
+        """Test filter=self returns only self-assigned tasks"""
+        email, otp, session_token, user = test_user_session
+        
+        # Create self task
+        self_task_text = f"FILTER_SELF_{int(time.time())}"
+        self_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": self_task_text, "assigned_to": "self"}
+        )
+        assert self_response.status_code == 200
+        self_task_id = self_response.json()["task_id"]
+        
+        # Create common task
+        common_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"FILTER_COMMON_{int(time.time())}", "assigned_to": "common"}
+        )
+        assert common_response.status_code == 200
+        common_task_id = common_response.json()["task_id"]
+        
+        # Get tasks with filter=self
+        filter_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending&filter=self",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert filter_response.status_code == 200
+        
+        filtered_tasks = filter_response.json()
+        assert isinstance(filtered_tasks, list)
+        
+        # Verify self task is in results
+        task_ids = [t["task_id"] for t in filtered_tasks]
+        assert self_task_id in task_ids, f"Self task should be in filter=self results"
+        
+        # Verify common task is NOT in results
+        assert common_task_id not in task_ids, f"Common task should NOT be in filter=self results"
+        
+        # Verify all tasks have assigned_to='self'
+        for task in filtered_tasks:
+            assert task["assigned_to"] == "self", f"All tasks should have assigned_to='self', got {task['assigned_to']}"
+        
+        print(f"✓ filter=self returned {len(filtered_tasks)} self-assigned tasks (verified self task present, common task absent)")
+    
+    def test_filter_common_tasks(self, api_client, test_user_session):
+        """Test filter=common returns only common tasks"""
+        email, otp, session_token, user = test_user_session
+        
+        # Create self task
+        self_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"FILTER_SELF_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert self_response.status_code == 200
+        self_task_id = self_response.json()["task_id"]
+        
+        # Create common task
+        common_task_text = f"FILTER_COMMON_{int(time.time())}"
+        common_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": common_task_text, "assigned_to": "common"}
+        )
+        assert common_response.status_code == 200
+        common_task_id = common_response.json()["task_id"]
+        
+        # Get tasks with filter=common
+        filter_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending&filter=common",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert filter_response.status_code == 200
+        
+        filtered_tasks = filter_response.json()
+        assert isinstance(filtered_tasks, list)
+        
+        # Verify common task is in results
+        task_ids = [t["task_id"] for t in filtered_tasks]
+        assert common_task_id in task_ids, f"Common task should be in filter=common results"
+        
+        # Verify self task is NOT in results
+        assert self_task_id not in task_ids, f"Self task should NOT be in filter=common results"
+        
+        # Verify all tasks have assigned_to='common'
+        for task in filtered_tasks:
+            assert task["assigned_to"] == "common", f"All tasks should have assigned_to='common', got {task['assigned_to']}"
+        
+        print(f"✓ filter=common returned {len(filtered_tasks)} common tasks (verified common task present, self task absent)")
+    
+    def test_filter_by_user_id(self, api_client):
+        """Test filter=<user_id> returns tasks assigned to that user"""
+        # Create User A and User B
+        userA_email = f"userA_filter_{int(time.time())}@example.com"
+        otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
+        assert otpA_response.status_code == 200
+        otpA = otpA_response.json()["mock_otp"]
+        verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
+        assert verifyA_response.status_code == 200
+        userA_token = verifyA_response.json()["session_token"]
+        userA_id = verifyA_response.json()["user"]["user_id"]
+        
+        userB_email = f"userB_filter_{int(time.time())}@example.com"
+        otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
+        assert otpB_response.status_code == 200
+        otpB = otpB_response.json()["mock_otp"]
+        verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
+        assert verifyB_response.status_code == 200
+        userB_token = verifyB_response.json()["session_token"]
+        userB_id = verifyB_response.json()["user"]["user_id"]
+        
+        # User A invites User B and User B accepts
+        invite_response = api_client.post(f"{BASE_URL}/api/invitations",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"to_email": userB_email, "access_type": "full", "scope": "task"}
+        )
+        assert invite_response.status_code == 200
+        invitation_id = invite_response.json()["invitation_id"]
+        
+        accept_response = api_client.put(f"{BASE_URL}/api/invitations/{invitation_id}/respond",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"action": "accept"}
+        )
+        assert accept_response.status_code == 200
+        
+        # User A creates tasks: self, common, assigned to User B
+        self_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"text": f"FILTER_SELF_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert self_response.status_code == 200
+        self_task_id = self_response.json()["task_id"]
+        
+        common_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"text": f"FILTER_COMMON_{int(time.time())}", "assigned_to": "common"}
+        )
+        assert common_response.status_code == 200
+        common_task_id = common_response.json()["task_id"]
+        
+        userB_task_text = f"FILTER_USERB_{int(time.time())}"
+        userB_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"text": userB_task_text, "assigned_to": userB_id}
+        )
+        assert userB_response.status_code == 200
+        userB_task_id = userB_response.json()["task_id"]
+        
+        # User A gets tasks with filter=<userB_id>
+        filter_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending&filter={userB_id}",
+            headers={"Authorization": f"Bearer {userA_token}"}
+        )
+        assert filter_response.status_code == 200
+        
+        filtered_tasks = filter_response.json()
+        assert isinstance(filtered_tasks, list)
+        
+        # Verify task assigned to User B is in results
+        task_ids = [t["task_id"] for t in filtered_tasks]
+        assert userB_task_id in task_ids, f"Task assigned to User B should be in filter={userB_id} results"
+        
+        # Verify self and common tasks are NOT in results
+        assert self_task_id not in task_ids, f"Self task should NOT be in filter={userB_id} results"
+        assert common_task_id not in task_ids, f"Common task should NOT be in filter={userB_id} results"
+        
+        print(f"✓ filter={userB_id} returned {len(filtered_tasks)} tasks assigned to User B (verified User B task present, self/common absent)")
+    
+    def test_filter_works_with_completed_status(self, api_client, test_user_session):
+        """Test filter works with completed tasks"""
+        email, otp, session_token, user = test_user_session
+        
+        # Create and complete self task
+        self_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"FILTER_SELF_COMPLETE_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert self_response.status_code == 200
+        self_task_id = self_response.json()["task_id"]
+        
+        # Create and complete common task
+        common_response = api_client.post(f"{BASE_URL}/api/tasks",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"FILTER_COMMON_COMPLETE_{int(time.time())}", "assigned_to": "common"}
+        )
+        assert common_response.status_code == 200
+        common_task_id = common_response.json()["task_id"]
+        
+        # Complete both tasks
+        complete_response = api_client.put(f"{BASE_URL}/api/tasks/complete",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"task_ids": [self_task_id, common_task_id]}
+        )
+        assert complete_response.status_code == 200
+        
+        # Get completed tasks with filter=self
+        filter_response = api_client.get(f"{BASE_URL}/api/tasks?status=completed&filter=self",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert filter_response.status_code == 200
+        
+        filtered_tasks = filter_response.json()
+        task_ids = [t["task_id"] for t in filtered_tasks]
+        
+        # Verify self task is in results, common task is not
+        assert self_task_id in task_ids, f"Completed self task should be in filter=self results"
+        assert common_task_id not in task_ids, f"Completed common task should NOT be in filter=self results"
+        
+        print(f"✓ filter=self works with status=completed (verified self task present, common task absent)")
+
+
+class TestExpenseFilters:
+    """Expense filter functionality tests - NEW FEATURE"""
+    
+    def test_filter_self_expenses(self, api_client, test_user_session):
+        """Test filter=self returns only self-assigned expenses"""
+        email, otp, session_token, user = test_user_session
+        user_id = user["user_id"]
+        
+        # Create self expense
+        self_expense_text = f"100 FILTER_SELF_{int(time.time())}"
+        self_response = api_client.post(f"{BASE_URL}/api/expenses",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": self_expense_text, "assigned_to": "self"}
+        )
+        assert self_response.status_code == 200
+        self_expense_id = self_response.json()["expense_id"]
+        
+        # Get expenses with filter=self
+        filter_response = api_client.get(f"{BASE_URL}/api/expenses?status=pending&filter=self",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert filter_response.status_code == 200
+        
+        filtered_expenses = filter_response.json()
+        assert isinstance(filtered_expenses, list)
+        
+        # Verify self expense is in results
+        expense_ids = [e["expense_id"] for e in filtered_expenses]
+        assert self_expense_id in expense_ids, f"Self expense should be in filter=self results"
+        
+        # Verify all expenses have assigned_to='self'
+        for expense in filtered_expenses:
+            assert expense["assigned_to"] == "self", f"All expenses should have assigned_to='self', got {expense['assigned_to']}"
+        
+        print(f"✓ filter=self returned {len(filtered_expenses)} self-assigned expenses")
+    
+    def test_filter_by_user_id_expenses(self, api_client):
+        """Test filter=<user_id> returns expenses assigned to that user"""
+        # Create User A and User B
+        userA_email = f"userA_exp_filter_{int(time.time())}@example.com"
+        otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
+        assert otpA_response.status_code == 200
+        otpA = otpA_response.json()["mock_otp"]
+        verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
+        assert verifyA_response.status_code == 200
+        userA_token = verifyA_response.json()["session_token"]
+        userA_id = verifyA_response.json()["user"]["user_id"]
+        
+        userB_email = f"userB_exp_filter_{int(time.time())}@example.com"
+        otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
+        assert otpB_response.status_code == 200
+        otpB = otpB_response.json()["mock_otp"]
+        verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
+        assert verifyB_response.status_code == 200
+        userB_token = verifyB_response.json()["session_token"]
+        userB_id = verifyB_response.json()["user"]["user_id"]
+        
+        # User A invites User B and User B accepts
+        invite_response = api_client.post(f"{BASE_URL}/api/invitations",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"to_email": userB_email, "access_type": "full", "scope": "expense"}
+        )
+        assert invite_response.status_code == 200
+        invitation_id = invite_response.json()["invitation_id"]
+        
+        accept_response = api_client.put(f"{BASE_URL}/api/invitations/{invitation_id}/respond",
+            headers={"Authorization": f"Bearer {userB_token}"},
+            json={"action": "accept"}
+        )
+        assert accept_response.status_code == 200
+        
+        # User A creates expenses: self and assigned to User B
+        self_response = api_client.post(f"{BASE_URL}/api/expenses",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"text": f"100 FILTER_SELF_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert self_response.status_code == 200
+        self_expense_id = self_response.json()["expense_id"]
+        
+        userB_expense_text = f"200 FILTER_USERB_{int(time.time())}"
+        userB_response = api_client.post(f"{BASE_URL}/api/expenses",
+            headers={"Authorization": f"Bearer {userA_token}"},
+            json={"text": userB_expense_text, "assigned_to": userB_id}
+        )
+        assert userB_response.status_code == 200
+        userB_expense_id = userB_response.json()["expense_id"]
+        
+        # User A gets expenses with filter=<userB_id>
+        filter_response = api_client.get(f"{BASE_URL}/api/expenses?status=pending&filter={userB_id}",
+            headers={"Authorization": f"Bearer {userA_token}"}
+        )
+        assert filter_response.status_code == 200
+        
+        filtered_expenses = filter_response.json()
+        assert isinstance(filtered_expenses, list)
+        
+        # Verify expense assigned to User B is in results
+        expense_ids = [e["expense_id"] for e in filtered_expenses]
+        assert userB_expense_id in expense_ids, f"Expense assigned to User B should be in filter={userB_id} results"
+        
+        # Verify self expense is NOT in results
+        assert self_expense_id not in expense_ids, f"Self expense should NOT be in filter={userB_id} results"
+        
+        print(f"✓ filter={userB_id} returned {len(filtered_expenses)} expenses assigned to User B (verified User B expense present, self absent)")
+    
+    def test_filter_works_with_updated_status(self, api_client, test_user_session):
+        """Test filter works with updated expenses"""
+        email, otp, session_token, user = test_user_session
+        
+        # Create and mark as updated self expense
+        self_response = api_client.post(f"{BASE_URL}/api/expenses",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"text": f"300 FILTER_SELF_UPDATED_{int(time.time())}", "assigned_to": "self"}
+        )
+        assert self_response.status_code == 200
+        self_expense_id = self_response.json()["expense_id"]
+        
+        # Mark as updated
+        toggle_response = api_client.put(f"{BASE_URL}/api/expenses/toggle",
+            headers={"Authorization": f"Bearer {session_token}"},
+            json={"expense_ids": [self_expense_id]}
+        )
+        assert toggle_response.status_code == 200
+        
+        # Get updated expenses with filter=self
+        filter_response = api_client.get(f"{BASE_URL}/api/expenses?status=updated&filter=self",
+            headers={"Authorization": f"Bearer {session_token}"}
+        )
+        assert filter_response.status_code == 200
+        
+        filtered_expenses = filter_response.json()
+        expense_ids = [e["expense_id"] for e in filtered_expenses]
+        
+        # Verify self expense is in results
+        assert self_expense_id in expense_ids, f"Updated self expense should be in filter=self results"
+        
+        print(f"✓ filter=self works with status=updated (verified self expense present)")
+
+
 # Fixtures
 @pytest.fixture
 def api_client():
