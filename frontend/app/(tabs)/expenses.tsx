@@ -2,11 +2,12 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet,
   KeyboardAvoidingView, Platform, ActivityIndicator, SafeAreaView, Modal,
-  AppState, PanResponder, ScrollView,
+  AppState,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/AuthContext';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', other: '#81F499' };
@@ -32,6 +33,7 @@ export default function ExpensesScreen() {
   const [showAssign, setShowAssign] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const fetchRef = useRef<() => void>(() => {});
+  const tabRef = useRef<Tab>('pending');
 
   useEffect(() => { AsyncStorage.getItem('exp_assignedTo').then(v => { if (v) setAssignedTo(v); }); }, []);
   const setAndPersistAssign = (v: string) => { setAssignedTo(v); AsyncStorage.setItem('exp_assignedTo', v); };
@@ -42,28 +44,21 @@ export default function ExpensesScreen() {
       let params = searchQuery ? `search=${encodeURIComponent(searchQuery)}` : `status=${t}&sort=${sortOrder}`;
       if (filterBy && filterBy !== 'all') params += `&filter=${encodeURIComponent(filterBy)}`;
       const res = await apiFetch(`/expenses?${params}`);
-      if (res.ok) {
-        const data = await res.json();
-        setCache(prev => ({ ...prev, [t]: data }));
-      }
+      if (res.ok) { const data = await res.json(); setCache(prev => ({ ...prev, [t]: data })); }
     } catch (e) { console.error(e); }
     finally { setRefreshing(false); }
   }, [sortOrder, searchQuery, filterBy, apiFetch]);
 
-  const fetchBoth = useCallback(async () => {
-    await Promise.all([fetchForTab('pending'), fetchForTab('updated')]);
-  }, [fetchForTab]);
+  const fetchBoth = useCallback(async () => { await Promise.all([fetchForTab('pending'), fetchForTab('updated')]); }, [fetchForTab]);
 
   const fetchConnections = useCallback(async () => {
-    try {
-      const res = await apiFetch('/connections');
-      if (res.ok) setConnections((await res.json()).filter((c: Conn) => c.scope === 'expense' || c.scope === 'both'));
-    } catch (e) {}
+    try { const res = await apiFetch('/connections'); if (res.ok) setConnections((await res.json()).filter((c: Conn) => c.scope === 'expense' || c.scope === 'both')); } catch (e) {}
   }, [apiFetch]);
 
   useEffect(() => { fetchRef.current = fetchBoth; }, [fetchBoth]);
   useEffect(() => { fetchBoth(); }, [fetchBoth]);
   useEffect(() => { fetchConnections(); }, [fetchConnections]);
+  useEffect(() => { tabRef.current = tab; }, [tab]);
 
   useEffect(() => {
     let iv = setInterval(() => fetchRef.current(), 15000);
@@ -71,19 +66,22 @@ export default function ExpensesScreen() {
     return () => { clearInterval(iv); sub.remove(); };
   }, []);
 
-  const switchTab = (t: Tab) => { if (t !== tab) { setTab(t); setSelectedIds(new Set()); } };
+  const switchTab = useCallback((t: Tab) => { if (t !== tabRef.current) { setTab(t); setSelectedIds(new Set()); } }, []);
 
-  const panResponder = useRef(PanResponder.create({
-    onMoveShouldSetPanResponder: (_, gs) => Math.abs(gs.dx) > Math.abs(gs.dy) && Math.abs(gs.dx) > 40,
-    onPanResponderRelease: (_, gs) => { if (gs.dx < -60) switchTab('updated'); else if (gs.dx > 60) switchTab('pending'); },
-  })).current;
+  const swipeGesture = Gesture.Pan()
+    .activeOffsetX([-30, 30])
+    .failOffsetY([-15, 15])
+    .onEnd((e) => {
+      if (e.translationX < -80 && Math.abs(e.translationX) > Math.abs(e.translationY)) switchTab('updated');
+      else if (e.translationX > 80 && Math.abs(e.translationX) > Math.abs(e.translationY)) switchTab('pending');
+    })
+    .runOnJS(true);
 
   const createExpense = async () => {
     const t = inputText.trim(); if (!t) return;
     try {
       const res = await apiFetch('/expenses', { method: 'POST', body: JSON.stringify({ text: t, assigned_to: assignedTo }) });
-      if (res.ok) { setInputText(''); fetchBoth(); }
-      else { const err = await res.json(); alert(err.detail || 'Failed'); }
+      if (res.ok) { setInputText(''); fetchBoth(); } else { const err = await res.json(); alert(err.detail || 'Failed'); }
     } catch (e) {}
   };
 
@@ -97,10 +95,11 @@ export default function ExpensesScreen() {
 
   const toggleSelected = (id: string) => setSelectedIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const getLabel = () => assignedTo === 'self' ? 'Self' : connections.find(c => c.user_id === assignedTo)?.name || 'Self';
+  const toggleFilter = (id: string) => setFilterBy(prev => prev === id ? 'all' : id);
 
   const expenses = cache[tab];
   const isLoading = expenses === null;
-  const filterOptions = [{ id: 'all', label: 'All' }, { id: 'self', label: 'Self' }, ...connections.map(c => ({ id: c.user_id, label: c.name || c.email }))];
+  const filterItems = [{ id: 'self', label: 'Self', c: AC.self }, ...connections.map(c => ({ id: c.user_id, label: c.name || c.email, c: AC.other }))];
 
   const renderExpense = ({ item }: { item: Expense }) => {
     const sel = selectedIds.has(item.expense_id);
@@ -135,14 +134,19 @@ export default function ExpensesScreen() {
           <TextInput testID="expense-search-input" style={st.searchInput} placeholder="Search expenses..." placeholderTextColor={C.muted} value={searchQuery} onChangeText={setSearchQuery} />
           {searchQuery ? <TouchableOpacity testID="expense-search-clear" onPress={() => setSearchQuery('')}><Ionicons name="close-circle" size={18} color={C.muted} /></TouchableOpacity> : null}
         </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.filterRow}>
-          {filterOptions.map(f => (
-            <TouchableOpacity key={f.id} testID={`expense-filter-${f.id}`} style={[st.filterChip, filterBy === f.id && st.filterChipOn]} onPress={() => setFilterBy(f.id)}>
-              {f.id !== 'all' && <View style={[st.filterDot, { backgroundColor: gc(f.id) }]} />}
-              <Text style={[st.filterText, filterBy === f.id && st.filterTextOn]}>{f.label}</Text>
+        <View style={st.legend}>
+          {filterItems.map(f => (
+            <TouchableOpacity key={f.id} testID={`expense-filter-${f.id}`} style={[st.legendItem, filterBy === f.id && st.legendItemOn]} onPress={() => toggleFilter(f.id)}>
+              <View style={[st.legendDot, { backgroundColor: f.c }]} />
+              <Text style={[st.legendLabel, filterBy === f.id && st.legendLabelOn]}>{f.label}</Text>
             </TouchableOpacity>
           ))}
-        </ScrollView>
+          {filterBy !== 'all' && (
+            <TouchableOpacity testID="expense-filter-clear" onPress={() => setFilterBy('all')} style={st.clearFilter}>
+              <Ionicons name="close" size={14} color={C.muted} />
+            </TouchableOpacity>
+          )}
+        </View>
         <View style={st.tabRow}>
           {(['pending','updated'] as Tab[]).map(t => (
             <TouchableOpacity key={t} testID={`expense-tab-${t}`} style={[st.tabBtn, tab === t && (t === 'pending' ? st.tabOn : st.tabOnG)]} onPress={() => switchTab(t)}>
@@ -153,11 +157,13 @@ export default function ExpensesScreen() {
         {isLoading ? (
           <View style={st.center}><ActivityIndicator size="small" color={C.accent} /><Text style={st.loadingText}>Loading...</Text></View>
         ) : (
-          <View style={st.flex} {...panResponder.panHandlers}>
-            <FlatList testID="expense-list" data={expenses} keyExtractor={i => i.expense_id} renderItem={renderExpense} contentContainerStyle={st.listContent} refreshing={refreshing} onRefresh={() => fetchForTab(tab, { refresh: true })} ItemSeparatorComponent={() => <View style={st.sep} />}
-              ListEmptyComponent={<View style={st.emptyWrap}><Ionicons name="receipt-outline" size={40} color={C.muted} /><Text style={st.emptyText}>{searchQuery ? 'No matches' : tab === 'pending' ? 'No pending expenses' : 'No updated expenses'}</Text></View>}
-            />
-          </View>
+          <GestureDetector gesture={swipeGesture}>
+            <View style={st.flex}>
+              <FlatList testID="expense-list" data={expenses} keyExtractor={i => i.expense_id} renderItem={renderExpense} contentContainerStyle={st.listContent} refreshing={refreshing} onRefresh={() => fetchForTab(tab, { refresh: true })} ItemSeparatorComponent={() => <View style={st.sep} />}
+                ListEmptyComponent={<View style={st.emptyWrap}><Ionicons name="receipt-outline" size={40} color={C.muted} /><Text style={st.emptyText}>{searchQuery ? 'No matches' : tab === 'pending' ? 'No pending expenses' : 'No updated expenses'}</Text></View>}
+              />
+            </View>
+          </GestureDetector>
         )}
         {selectedIds.size > 0 && (
           <TouchableOpacity testID="mark-updated-button" style={st.actionBtn} onPress={markUpdated} activeOpacity={0.8}>
@@ -180,7 +186,7 @@ export default function ExpensesScreen() {
             <View style={st.modalSheet}><View style={st.modalHandle} /><Text style={st.modalTitle}>Expense For</Text>
               {[{id:'self',label:'Self'}, ...connections.map(c=>({id:c.user_id,label:c.name||c.email}))].map(o=>(
                 <TouchableOpacity key={o.id} testID={`expense-assign-option-${o.id}`} style={[st.modalOpt, assignedTo===o.id && st.modalOptOn]} onPress={()=>{setAndPersistAssign(o.id);setShowAssign(false);}}>
-                  <View style={st.modalOptLeft}><View style={[st.filterDot,{backgroundColor:gc(o.id)}]} /><Text style={st.modalOptText}>{o.label}</Text></View>
+                  <View style={st.modalOptLeft}><View style={[st.legendDot,{backgroundColor:gc(o.id)}]} /><Text style={st.modalOptText}>{o.label}</Text></View>
                   {assignedTo===o.id && <Ionicons name="checkmark" size={18} color={C.text} />}
                 </TouchableOpacity>
               ))}
@@ -200,12 +206,13 @@ const st = StyleSheet.create({
   sortText:{fontSize:12,fontWeight:'600',color:C.text},
   searchWrap:{flexDirection:'row',alignItems:'center',marginHorizontal:20,marginBottom:6,backgroundColor:'#F5F5F5',borderRadius:10,paddingHorizontal:12,gap:8},
   searchInput:{flex:1,fontSize:14,color:C.text,paddingVertical:9,fontWeight:'500'},
-  filterRow:{paddingHorizontal:20,paddingBottom:8,gap:8},
-  filterChip:{flexDirection:'row',alignItems:'center',gap:5,paddingHorizontal:12,paddingVertical:6,borderRadius:16,backgroundColor:'#F0F0F0'},
-  filterChipOn:{backgroundColor:C.accent},
-  filterDot:{width:8,height:8,borderRadius:4},
-  filterText:{fontSize:12,fontWeight:'600',color:C.muted},
-  filterTextOn:{color:C.text},
+  legend:{flexDirection:'row',paddingHorizontal:20,marginBottom:8,gap:12,flexWrap:'wrap',alignItems:'center'},
+  legendItem:{flexDirection:'row',alignItems:'center',gap:5,paddingVertical:3,paddingHorizontal:6,borderRadius:12},
+  legendItemOn:{backgroundColor:'#E8FFF0'},
+  legendDot:{width:10,height:10,borderRadius:5},
+  legendLabel:{fontSize:11,fontWeight:'600',color:C.muted},
+  legendLabelOn:{color:C.text,fontWeight:'700'},
+  clearFilter:{padding:2},
   tabRow:{flexDirection:'row',marginHorizontal:20,marginBottom:8,backgroundColor:'#F0F0F0',borderRadius:10,padding:3},
   tabBtn:{flex:1,paddingVertical:8,borderRadius:8,alignItems:'center'},
   tabOn:{backgroundColor:C.primary},

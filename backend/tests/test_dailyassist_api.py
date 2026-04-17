@@ -6,6 +6,7 @@ import pytest
 import requests
 import os
 import time
+import subprocess
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -18,23 +19,42 @@ BASE_URL = os.environ.get('EXPO_PUBLIC_BACKEND_URL', '').rstrip('/')
 if not BASE_URL:
     raise ValueError("EXPO_PUBLIC_BACKEND_URL not set. Check /app/frontend/.env")
 
+def get_otp_from_logs(email: str) -> str:
+    """Get OTP from backend logs for given email"""
+    try:
+        result = subprocess.run(
+            ["grep", f"OTP for {email}", "/var/log/supervisor/backend.err.log"],
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+        if result.returncode == 0 and result.stdout:
+            # Parse last line: "2026-04-17 15:44:51,557 - server - INFO - OTP for test@example.com: 236286"
+            lines = result.stdout.strip().split('\n')
+            last_line = lines[-1]
+            otp = last_line.split(':')[-1].strip()
+            return otp
+        return ""
+    except Exception as e:
+        print(f"Error getting OTP from logs: {e}")
+        return ""
+
 class TestAuth:
-    """Authentication flow tests - Mock OTP"""
+    """Authentication flow tests - OTP from backend logs"""
 
     def test_send_otp_success(self, api_client):
-        """Test sending OTP to email"""
+        """Test sending OTP to email - NO mock_otp in response"""
         response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={
             "email": "test.user.auth@example.com"
         })
         assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
         
         data = response.json()
-        assert "mock_otp" in data, "Response should contain mock_otp"
+        assert "mock_otp" not in data, "CRITICAL: mock_otp should NOT be in response (removed in this iteration)"
         assert "message" in data
         assert "email_sent" in data, "Response should contain email_sent field (Resend integration)"
         assert isinstance(data["email_sent"], bool), "email_sent should be boolean"
-        assert len(data["mock_otp"]) == 6, "OTP should be 6 digits"
-        print(f"✓ OTP sent successfully: {data['mock_otp']}, email_sent: {data['email_sent']}")
+        print(f"✓ OTP sent successfully (no mock_otp in response), email_sent: {data['email_sent']}")
 
     def test_verify_otp_and_login(self, api_client, test_user_session):
         """Test OTP verification and session creation"""
@@ -409,7 +429,9 @@ class TestInvitations:
         user1_email = f"user1_{int(time.time())}@example.com"
         otp1_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": user1_email})
         assert otp1_response.status_code == 200
-        otp1 = otp1_response.json()["mock_otp"]
+        time.sleep(0.5)
+        otp1 = get_otp_from_logs(user1_email)
+        assert otp1, f"Failed to get OTP from logs for {user1_email}"
         
         verify1_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": user1_email, "otp": otp1})
         assert verify1_response.status_code == 200
@@ -427,7 +449,9 @@ class TestInvitations:
         # User 2 creates account (signs up)
         otp2_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": user2_email})
         assert otp2_response.status_code == 200
-        otp2 = otp2_response.json()["mock_otp"]
+        time.sleep(0.5)
+        otp2 = get_otp_from_logs(user2_email)
+        assert otp2, f"Failed to get OTP from logs for {user2_email}"
         
         verify2_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": user2_email, "otp": otp2})
         assert verify2_response.status_code == 200
@@ -475,7 +499,9 @@ class TestInvitations:
         userA_email = f"userA_{int(time.time())}@example.com"
         otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
         assert otpA_response.status_code == 200
-        otpA = otpA_response.json()["mock_otp"]
+        time.sleep(0.5)
+        otpA = get_otp_from_logs(userA_email)
+        assert otpA, f"Failed to get OTP from logs for {userA_email}"
         
         verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
         assert verifyA_response.status_code == 200
@@ -485,7 +511,9 @@ class TestInvitations:
         userB_email = f"userB_{int(time.time())}@example.com"
         otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
         assert otpB_response.status_code == 200
-        otpB = otpB_response.json()["mock_otp"]
+        time.sleep(0.5)
+        otpB = get_otp_from_logs(userB_email)
+        assert otpB, f"Failed to get OTP from logs for {userB_email}"
         
         verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
         assert verifyB_response.status_code == 200
@@ -524,7 +552,11 @@ class TestTaskVisibility:
         userA_email = f"userA_visibility_{int(time.time())}@example.com"
         otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
         assert otpA_response.status_code == 200
-        otpA = otpA_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpA = get_otp_from_logs(userA_email)
+
+        assert otpA, f"Failed to get OTP from logs for {userA_email}"
         verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
         assert verifyA_response.status_code == 200
         userA_token = verifyA_response.json()["session_token"]
@@ -534,7 +566,11 @@ class TestTaskVisibility:
         userB_email = f"userB_visibility_{int(time.time())}@example.com"
         otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
         assert otpB_response.status_code == 200
-        otpB = otpB_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpB = get_otp_from_logs(userB_email)
+
+        assert otpB, f"Failed to get OTP from logs for {userB_email}"
         verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
         assert verifyB_response.status_code == 200
         userB_token = verifyB_response.json()["session_token"]
@@ -566,7 +602,11 @@ class TestTaskVisibility:
         userA_email = f"userA_assigned_{int(time.time())}@example.com"
         otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
         assert otpA_response.status_code == 200
-        otpA = otpA_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpA = get_otp_from_logs(userA_email)
+
+        assert otpA, f"Failed to get OTP from logs for {userA_email}"
         verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
         assert verifyA_response.status_code == 200
         userA_token = verifyA_response.json()["session_token"]
@@ -575,7 +615,11 @@ class TestTaskVisibility:
         userB_email = f"userB_assigned_{int(time.time())}@example.com"
         otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
         assert otpB_response.status_code == 200
-        otpB = otpB_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpB = get_otp_from_logs(userB_email)
+
+        assert otpB, f"Failed to get OTP from logs for {userB_email}"
         verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
         assert verifyB_response.status_code == 200
         userB_token = verifyB_response.json()["session_token"]
@@ -621,7 +665,11 @@ class TestTaskVisibility:
         userA_email = f"userA_common_{int(time.time())}@example.com"
         otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
         assert otpA_response.status_code == 200
-        otpA = otpA_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpA = get_otp_from_logs(userA_email)
+
+        assert otpA, f"Failed to get OTP from logs for {userA_email}"
         verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
         assert verifyA_response.status_code == 200
         userA_token = verifyA_response.json()["session_token"]
@@ -629,7 +677,11 @@ class TestTaskVisibility:
         userB_email = f"userB_common_{int(time.time())}@example.com"
         otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
         assert otpB_response.status_code == 200
-        otpB = otpB_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpB = get_otp_from_logs(userB_email)
+
+        assert otpB, f"Failed to get OTP from logs for {userB_email}"
         verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
         assert verifyB_response.status_code == 200
         userB_token = verifyB_response.json()["session_token"]
@@ -678,7 +730,11 @@ class TestExpenseVisibility:
         userA_email = f"userA_exp_vis_{int(time.time())}@example.com"
         otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
         assert otpA_response.status_code == 200
-        otpA = otpA_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpA = get_otp_from_logs(userA_email)
+
+        assert otpA, f"Failed to get OTP from logs for {userA_email}"
         verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
         assert verifyA_response.status_code == 200
         userA_token = verifyA_response.json()["session_token"]
@@ -687,7 +743,11 @@ class TestExpenseVisibility:
         userB_email = f"userB_exp_vis_{int(time.time())}@example.com"
         otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
         assert otpB_response.status_code == 200
-        otpB = otpB_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpB = get_otp_from_logs(userB_email)
+
+        assert otpB, f"Failed to get OTP from logs for {userB_email}"
         verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
         assert verifyB_response.status_code == 200
         userB_token = verifyB_response.json()["session_token"]
@@ -718,7 +778,11 @@ class TestExpenseVisibility:
         userA_email = f"userA_exp_assigned_{int(time.time())}@example.com"
         otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
         assert otpA_response.status_code == 200
-        otpA = otpA_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpA = get_otp_from_logs(userA_email)
+
+        assert otpA, f"Failed to get OTP from logs for {userA_email}"
         verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
         assert verifyA_response.status_code == 200
         userA_token = verifyA_response.json()["session_token"]
@@ -727,7 +791,11 @@ class TestExpenseVisibility:
         userB_email = f"userB_exp_assigned_{int(time.time())}@example.com"
         otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
         assert otpB_response.status_code == 200
-        otpB = otpB_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpB = get_otp_from_logs(userB_email)
+
+        assert otpB, f"Failed to get OTP from logs for {userB_email}"
         verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
         assert verifyB_response.status_code == 200
         userB_token = verifyB_response.json()["session_token"]
@@ -916,7 +984,11 @@ class TestTaskFilters:
         userA_email = f"userA_filter_{int(time.time())}@example.com"
         otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
         assert otpA_response.status_code == 200
-        otpA = otpA_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpA = get_otp_from_logs(userA_email)
+
+        assert otpA, f"Failed to get OTP from logs for {userA_email}"
         verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
         assert verifyA_response.status_code == 200
         userA_token = verifyA_response.json()["session_token"]
@@ -925,7 +997,11 @@ class TestTaskFilters:
         userB_email = f"userB_filter_{int(time.time())}@example.com"
         otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
         assert otpB_response.status_code == 200
-        otpB = otpB_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpB = get_otp_from_logs(userB_email)
+
+        assert otpB, f"Failed to get OTP from logs for {userB_email}"
         verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
         assert verifyB_response.status_code == 200
         userB_token = verifyB_response.json()["session_token"]
@@ -1072,7 +1148,11 @@ class TestExpenseFilters:
         userA_email = f"userA_exp_filter_{int(time.time())}@example.com"
         otpA_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userA_email})
         assert otpA_response.status_code == 200
-        otpA = otpA_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpA = get_otp_from_logs(userA_email)
+
+        assert otpA, f"Failed to get OTP from logs for {userA_email}"
         verifyA_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userA_email, "otp": otpA})
         assert verifyA_response.status_code == 200
         userA_token = verifyA_response.json()["session_token"]
@@ -1081,7 +1161,11 @@ class TestExpenseFilters:
         userB_email = f"userB_exp_filter_{int(time.time())}@example.com"
         otpB_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": userB_email})
         assert otpB_response.status_code == 200
-        otpB = otpB_response.json()["mock_otp"]
+        time.sleep(0.5)
+
+        otpB = get_otp_from_logs(userB_email)
+
+        assert otpB, f"Failed to get OTP from logs for {userB_email}"
         verifyB_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": userB_email, "otp": otpB})
         assert verifyB_response.status_code == 200
         userB_token = verifyB_response.json()["session_token"]
@@ -1180,13 +1264,18 @@ def api_client():
 
 @pytest.fixture
 def test_user_session(api_client):
-    """Create a test user and return session token"""
+    """Create a test user and return session token - OTP from backend logs"""
     email = f"test_{int(time.time())}@example.com"
     
     # Send OTP
     otp_response = api_client.post(f"{BASE_URL}/api/auth/send-otp", json={"email": email})
     assert otp_response.status_code == 200, f"Failed to send OTP: {otp_response.text}"
-    otp = otp_response.json()["mock_otp"]
+    
+    # Get OTP from backend logs
+    time.sleep(0.5)  # Wait for log to be written
+    otp = get_otp_from_logs(email)
+    assert otp, f"Failed to get OTP from logs for {email}"
+    assert len(otp) == 6, f"OTP should be 6 digits, got: {otp}"
     
     # Verify OTP
     verify_response = api_client.post(f"{BASE_URL}/api/auth/verify-otp", json={"email": email, "otp": otp})

@@ -7,7 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0', error: '#FF6B6B' };
 
 export default function VerifyOTPScreen() {
-  const { email, mockOtp } = useLocalSearchParams<{ email: string; mockOtp: string }>();
+  const { email } = useLocalSearchParams<{ email: string }>();
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -39,9 +39,7 @@ export default function VerifyOTPScreen() {
             <Text style={s.email}>{email}</Text>
           </View>
           <View style={s.form}>
-            {mockOtp ? (
-              <View style={s.mockBanner}><Ionicons name="information-circle" size={16} color={C.text} /><Text style={s.mockText}>Mock OTP: <Text style={s.mockCode}>{mockOtp}</Text></Text></View>
-            ) : null}
+            <Text style={s.checkEmail}>Check your email for the verification code</Text>
             <TextInput testID="otp-input" style={s.otpInput} placeholder="000000" placeholderTextColor={C.muted} value={otp} onChangeText={(t) => setOtp(t.replace(/[^0-9]/g, '').slice(0, 6))} keyboardType="number-pad" maxLength={6} textAlign="center" />
             {error ? <Text testID="otp-error" style={s.error}>{error}</Text> : null}
             <TouchableOpacity testID="verify-otp-button" style={[s.btn, loading && s.btnOff]} onPress={handleVerify} disabled={loading} activeOpacity={0.7}>
@@ -64,9 +62,7 @@ const s = StyleSheet.create({
   subtitle: { fontSize: 13, color: C.muted, marginTop: 6 },
   email: { fontSize: 14, fontWeight: '700', color: C.text, marginTop: 2 },
   form: { backgroundColor: C.surface, borderRadius: 16, padding: 24, borderWidth: 1, borderColor: C.border },
-  mockBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.secondary, borderRadius: 8, padding: 10, marginBottom: 16, gap: 6 },
-  mockText: { fontSize: 13, fontWeight: '500', color: C.text },
-  mockCode: { fontSize: 16, fontWeight: '800', letterSpacing: 2 },
+  checkEmail: { fontSize: 13, color: C.muted, marginBottom: 16, textAlign: 'center' },
   otpInput: { fontSize: 28, fontWeight: '800', letterSpacing: 10, color: C.text, backgroundColor: '#F5F5F5', borderRadius: 10, paddingVertical: 14, paddingHorizontal: 20, marginBottom: 14 },
   error: { color: C.error, fontSize: 13, marginBottom: 10, fontWeight: '600', textAlign: 'center' },
   btn: { backgroundColor: C.text, borderRadius: 10, paddingVertical: 14, alignItems: 'center' },

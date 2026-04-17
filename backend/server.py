@@ -173,7 +173,6 @@ async def send_otp(req: SendOTPRequest):
     return {
         "message": "OTP sent successfully",
         "email_sent": email_sent,
-        "mock_otp": otp,
     }
 
 
