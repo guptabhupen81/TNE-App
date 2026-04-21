@@ -1,4 +1,5 @@
 from fastapi import FastAPI, APIRouter, HTTPException, Request
+from fastapi.responses import RedirectResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -8,11 +9,16 @@ import uuid
 import random
 import re
 import asyncio
+import json
+import base64
 from pathlib import Path
 from pydantic import BaseModel, EmailStr
 from typing import List, Optional
 from datetime import datetime, timezone, timedelta
 import resend
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -539,6 +545,283 @@ async def search_all(request: Request, q: str = ""):
         "tasks": [serialize_doc(t) for t in tasks],
         "expenses": [serialize_doc(e) for e in expenses],
     }
+
+
+# ─── Backup Helpers ───────────────────────────────────────────────────────────
+BACKUP_VERSION = 1
+
+def derive_key(password: str, salt: bytes) -> bytes:
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=480000)
+    return kdf.derive(password.encode('utf-8'))
+
+def encrypt_backup(data: dict, password: str) -> str:
+    payload = json.dumps(data, ensure_ascii=False, default=str).encode('utf-8')
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    key = derive_key(password, salt)
+    aesgcm = AESGCM(key)
+    ct = aesgcm.encrypt(nonce, payload, None)
+    # Pack: version(1) + salt(16) + nonce(12) + ciphertext
+    header = BACKUP_VERSION.to_bytes(2, 'big')
+    return base64.b64encode(header + salt + nonce + ct).decode('ascii')
+
+def decrypt_backup(blob: str, password: str) -> dict:
+    raw = base64.b64decode(blob)
+    version = int.from_bytes(raw[:2], 'big')
+    salt = raw[2:18]
+    nonce = raw[18:30]
+    ct = raw[30:]
+    key = derive_key(password, salt)
+    aesgcm = AESGCM(key)
+    try:
+        plaintext = aesgcm.decrypt(nonce, ct, None)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Wrong password or corrupted backup")
+    return json.loads(plaintext.decode('utf-8'))
+
+
+# ─── Backup Models ────────────────────────────────────────────────────────────
+class CreateBackupRequest(BaseModel):
+    password: str
+
+class RestoreBackupRequest(BaseModel):
+    password: str
+    backup_id: str
+
+class SetScheduleRequest(BaseModel):
+    enabled: bool
+    password: Optional[str] = None
+    hour: int = 2  # 0-23
+
+class SetBackupPasswordRequest(BaseModel):
+    password: str
+
+
+# ─── Backup Routes ────────────────────────────────────────────────────────────
+@api_router.post("/backup/create")
+async def create_backup(req: CreateBackupRequest, request: Request):
+    user = await get_current_user(request)
+    uid = user["user_id"]
+    if len(req.password) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters")
+
+    # Collect all user data
+    tasks = await db.tasks.find(
+        {"$or": [{"created_by": uid}, {"assigned_to": uid}]}, {"_id": 0}
+    ).to_list(10000)
+    expenses = await db.expenses.find(
+        {"$or": [{"created_by": uid}, {"assigned_to": uid}]}, {"_id": 0}
+    ).to_list(10000)
+    invitations_sent = await db.invitations.find({"from_user_id": uid}, {"_id": 0}).to_list(1000)
+    invitations_recv = await db.invitations.find(
+        {"$or": [{"to_email": user["email"]}, {"to_user_id": uid}]}, {"_id": 0}
+    ).to_list(1000)
+
+    backup_data = {
+        "version": BACKUP_VERSION,
+        "app": "DailyAssist",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "user": serialize_doc(user),
+        "tasks": [serialize_doc(t) for t in tasks],
+        "expenses": [serialize_doc(e) for e in expenses],
+        "invitations_sent": [serialize_doc(i) for i in invitations_sent],
+        "invitations_received": [serialize_doc(i) for i in invitations_recv],
+    }
+
+    encrypted = encrypt_backup(backup_data, req.password)
+    backup_id = f"bkp_{uuid.uuid4().hex[:12]}"
+    size_kb = round(len(encrypted) / 1024, 1)
+
+    await db.backups.insert_one({
+        "backup_id": backup_id,
+        "user_id": uid,
+        "data": encrypted,
+        "size_kb": size_kb,
+        "task_count": len(tasks),
+        "expense_count": len(expenses),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "uploaded_to_drive": False,
+    })
+
+    # Keep only last 5 backups per user
+    all_bkps = await db.backups.find({"user_id": uid}, {"_id": 0, "backup_id": 1}).sort("created_at", -1).to_list(100)
+    if len(all_bkps) > 5:
+        old_ids = [b["backup_id"] for b in all_bkps[5:]]
+        await db.backups.delete_many({"backup_id": {"$in": old_ids}})
+
+    logger.info(f"Backup created for {uid}: {backup_id} ({size_kb}KB)")
+    return {
+        "backup_id": backup_id, "size_kb": size_kb,
+        "task_count": len(tasks), "expense_count": len(expenses),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@api_router.get("/backup/list")
+async def list_backups(request: Request):
+    user = await get_current_user(request)
+    backups = await db.backups.find(
+        {"user_id": user["user_id"]},
+        {"_id": 0, "data": 0}
+    ).sort("created_at", -1).to_list(10)
+    return [serialize_doc(b) for b in backups]
+
+
+@api_router.post("/backup/restore")
+async def restore_backup(req: RestoreBackupRequest, request: Request):
+    user = await get_current_user(request)
+    uid = user["user_id"]
+
+    bkp = await db.backups.find_one({"backup_id": req.backup_id, "user_id": uid})
+    if not bkp:
+        raise HTTPException(status_code=404, detail="Backup not found")
+
+    data = decrypt_backup(bkp["data"], req.password)
+
+    # Clear existing user data
+    await db.tasks.delete_many({"$or": [{"created_by": uid}, {"assigned_to": uid}]})
+    await db.expenses.delete_many({"$or": [{"created_by": uid}, {"assigned_to": uid}]})
+
+    # Restore tasks & expenses
+    if data.get("tasks"):
+        await db.tasks.insert_many([{**t, "_restored": True} for t in data["tasks"]])
+    if data.get("expenses"):
+        await db.expenses.insert_many([{**e, "_restored": True} for e in data["expenses"]])
+
+    logger.info(f"Backup restored for {uid}: {req.backup_id}")
+    return {
+        "message": "Backup restored successfully",
+        "tasks_restored": len(data.get("tasks", [])),
+        "expenses_restored": len(data.get("expenses", [])),
+    }
+
+
+@api_router.get("/backup/schedule")
+async def get_schedule(request: Request):
+    user = await get_current_user(request)
+    sched = await db.backup_schedules.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    if not sched:
+        return {"enabled": False, "hour": 2, "has_password": False, "last_auto_backup": None}
+    return {
+        "enabled": sched.get("enabled", False),
+        "hour": sched.get("hour", 2),
+        "has_password": bool(sched.get("password")),
+        "last_auto_backup": sched.get("last_auto_backup"),
+    }
+
+
+@api_router.put("/backup/schedule")
+async def set_schedule(req: SetScheduleRequest, request: Request):
+    user = await get_current_user(request)
+    update: dict = {"user_id": user["user_id"], "enabled": req.enabled, "hour": req.hour}
+    if req.password:
+        update["password"] = req.password
+    await db.backup_schedules.update_one(
+        {"user_id": user["user_id"]}, {"$set": update}, upsert=True
+    )
+    return {"enabled": req.enabled, "hour": req.hour}
+
+
+@api_router.post("/backup/auto")
+async def trigger_auto_backup(request: Request):
+    """Called by frontend when app opens to check if auto-backup is due."""
+    user = await get_current_user(request)
+    uid = user["user_id"]
+    sched = await db.backup_schedules.find_one({"user_id": uid}, {"_id": 0})
+    if not sched or not sched.get("enabled") or not sched.get("password"):
+        return {"backed_up": False, "reason": "not_scheduled"}
+
+    last = sched.get("last_auto_backup")
+    if last:
+        last_dt = datetime.fromisoformat(last) if isinstance(last, str) else last
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - last_dt < timedelta(hours=20):
+            return {"backed_up": False, "reason": "too_recent"}
+
+    # Create auto backup
+    req_obj = CreateBackupRequest(password=sched["password"])
+    result = await create_backup(req_obj, request)
+    await db.backup_schedules.update_one(
+        {"user_id": uid},
+        {"$set": {"last_auto_backup": datetime.now(timezone.utc).isoformat()}}
+    )
+    return {"backed_up": True, "backup": result}
+
+
+# ─── Google Drive Routes (ready for OAuth credentials) ───────────────────────
+GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
+GOOGLE_CLIENT_SECRET = os.environ.get('GOOGLE_CLIENT_SECRET', '')
+GOOGLE_DRIVE_REDIRECT_URI = os.environ.get('GOOGLE_DRIVE_REDIRECT_URI', '')
+
+@api_router.get("/drive/status")
+async def drive_status(request: Request):
+    user = await get_current_user(request)
+    if not GOOGLE_CLIENT_ID:
+        return {"configured": False, "connected": False, "message": "Google Drive not configured by admin"}
+    creds = await db.drive_credentials.find_one({"user_id": user["user_id"]}, {"_id": 0, "access_token": 0, "refresh_token": 0, "client_secret": 0})
+    return {"configured": True, "connected": bool(creds), "email": creds.get("email") if creds else None}
+
+
+@api_router.get("/drive/connect")
+async def connect_drive(request: Request):
+    user = await get_current_user(request)
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=501, detail="Google Drive not configured")
+    try:
+        from google_auth_oauthlib.flow import Flow
+        flow = Flow.from_client_config(
+            {"web": {
+                "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "redirect_uris": [GOOGLE_DRIVE_REDIRECT_URI],
+            }},
+            scopes=['https://www.googleapis.com/auth/drive.file'],
+            redirect_uri=GOOGLE_DRIVE_REDIRECT_URI,
+        )
+        url, _ = flow.authorization_url(
+            access_type='offline', include_granted_scopes='true',
+            prompt='consent', state=user["user_id"],
+        )
+        return {"authorization_url": url}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/drive/callback")
+async def drive_callback(code: str, state: str):
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=501, detail="Google Drive not configured")
+    try:
+        from google_auth_oauthlib.flow import Flow
+        flow = Flow.from_client_config(
+            {"web": {
+                "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "redirect_uris": [GOOGLE_DRIVE_REDIRECT_URI],
+            }},
+            scopes=None, redirect_uri=GOOGLE_DRIVE_REDIRECT_URI,
+        )
+        flow.fetch_token(code=code)
+        creds = flow.credentials
+        await db.drive_credentials.update_one(
+            {"user_id": state},
+            {"$set": {
+                "user_id": state, "access_token": creds.token,
+                "refresh_token": creds.refresh_token, "token_uri": creds.token_uri,
+                "client_id": creds.client_id, "client_secret": creds.client_secret,
+                "scopes": list(creds.scopes or []),
+                "expiry": creds.expiry.isoformat() if creds.expiry else None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }},
+            upsert=True,
+        )
+        frontend_url = os.environ.get('FRONTEND_URL', '')
+        return RedirectResponse(url=f"{frontend_url}/(tabs)/profile?drive_connected=true")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 # ─── App Config ───────────────────────────────────────────────────────────────

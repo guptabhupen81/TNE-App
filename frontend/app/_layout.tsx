@@ -10,6 +10,7 @@ export default function RootLayout() {
         <Stack.Screen name="index" />
         <Stack.Screen name="verify-otp" />
         <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="backup" options={{ presentation: 'modal' }} />
       </Stack>
     </AuthProvider>
   );

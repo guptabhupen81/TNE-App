@@ -2,11 +2,13 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, SafeAreaView, ScrollView, Alert, AppState } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/AuthContext';
+import { useRouter } from 'expo-router';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0', error: '#FF6B6B' };
 
 export default function ProfileScreen() {
   const { user, apiFetch, logout, updateUser } = useAuth();
+  const router = useRouter();
   const [shortName, setShortName] = useState(user?.short_name || '');
   const [savingName, setSavingName] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
@@ -142,6 +144,11 @@ export default function ProfileScreen() {
             </>
           )}
 
+          <TouchableOpacity testID="backup-button" style={s.backupBtn} onPress={() => router.push('/backup')}>
+            <Ionicons name="cloud-upload-outline" size={18} color={C.text} /><Text style={s.backupBtnText}>Backup & Restore</Text>
+            <View style={s.flex} /><Ionicons name="chevron-forward" size={18} color={C.muted} />
+          </TouchableOpacity>
+
           <TouchableOpacity testID="logout-button" style={s.logoutBtn} onPress={logout}>
             <Ionicons name="log-out-outline" size={18} color={C.error} /><Text style={s.logoutText}>Logout</Text>
           </TouchableOpacity>
@@ -191,6 +198,8 @@ const s = StyleSheet.create({
   badgeGreen: { backgroundColor: C.accent },
   badgeRed: { backgroundColor: C.error },
   badgeText: { fontSize: 11, fontWeight: '700', color: C.text, textTransform: 'capitalize' },
-  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 14, borderRadius: 10, borderWidth: 1, borderColor: C.error, marginTop: 28 },
+  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 14, borderRadius: 10, borderWidth: 1, borderColor: C.error, marginTop: 12 },
+  backupBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 14, paddingHorizontal: 16, borderRadius: 10, backgroundColor: '#F5F5F5', marginTop: 24 },
+  backupBtnText: { fontSize: 14, fontWeight: '600', color: C.text },
   logoutText: { fontSize: 14, fontWeight: '600', color: C.error },
 });
