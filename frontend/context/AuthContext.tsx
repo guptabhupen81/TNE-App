@@ -64,7 +64,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const inTabs = segments[0] === '(tabs)';
     if (!user && inTabs) {
       router.replace('/');
-    } else if (user && !inTabs) {
+    } else if (user && !inTabs && segments[0] !== 'backup') {
       router.replace('/(tabs)/tasks');
     }
   }, [user, segments, isLoading]);

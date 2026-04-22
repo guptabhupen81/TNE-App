@@ -1524,13 +1524,13 @@ class TestBackup:
         assert data["connected"] == False
         print(f"✓ Drive status: configured={data['configured']}, connected={data['connected']}")
     
-    def test_backup_max_5_per_user(self, api_client, test_user_session):
-        """Test that only last 5 backups are kept per user"""
+    def test_backup_max_10_per_user(self, api_client, test_user_session):
+        """Test that only last 10 backups are kept per user"""
         email, otp, session_token, user = test_user_session
         
-        # Create 6 backups
+        # Create 12 backups
         backup_ids = []
-        for i in range(6):
+        for i in range(12):
             response = api_client.post(f"{BASE_URL}/api/backup/create",
                 headers={"Authorization": f"Bearer {session_token}"},
                 json={"password": f"test{i}"}
@@ -1546,14 +1546,15 @@ class TestBackup:
         assert list_response.status_code == 200
         backups = list_response.json()
         
-        # Should have max 5 backups
-        assert len(backups) <= 5, f"Should have max 5 backups, got {len(backups)}"
+        # Should have max 10 backups
+        assert len(backups) <= 10, f"Should have max 10 backups, got {len(backups)}"
         
-        # First backup should be deleted
+        # First 2 backups should be deleted
         current_ids = [b["backup_id"] for b in backups]
         assert backup_ids[0] not in current_ids, "First backup should be deleted (oldest)"
+        assert backup_ids[1] not in current_ids, "Second backup should be deleted"
         assert backup_ids[-1] in current_ids, "Last backup should be present (newest)"
-        print(f"✓ Max 5 backups enforced: {len(backups)} backups kept, oldest deleted")
+        print(f"✓ Max 10 backups enforced: {len(backups)} backups kept, oldest 2 deleted")
 
 
 # Fixtures

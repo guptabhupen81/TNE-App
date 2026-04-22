@@ -643,10 +643,10 @@ async def create_backup(req: CreateBackupRequest, request: Request):
         "uploaded_to_drive": False,
     })
 
-    # Keep only last 5 backups per user
+    # Keep only last 10 backups per user
     all_bkps = await db.backups.find({"user_id": uid}, {"_id": 0, "backup_id": 1}).sort("created_at", -1).to_list(100)
-    if len(all_bkps) > 5:
-        old_ids = [b["backup_id"] for b in all_bkps[5:]]
+    if len(all_bkps) > 10:
+        old_ids = [b["backup_id"] for b in all_bkps[10:]]
         await db.backups.delete_many({"backup_id": {"$in": old_ids}})
 
     logger.info(f"Backup created for {uid}: {backup_id} ({size_kb}KB)")

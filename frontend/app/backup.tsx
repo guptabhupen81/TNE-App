@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, SafeAreaView, ScrollView, Alert, ActivityIndicator, Switch } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, SafeAreaView, ScrollView, Alert, ActivityIndicator, Switch, Linking } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../context/AuthContext';
@@ -107,15 +107,17 @@ export default function BackupScreen() {
       const res = await apiFetch('/drive/connect');
       if (res.ok) {
         const data = await res.json();
-        Alert.alert('Connect Google Drive', 'Open browser to connect your Google Drive?', [
-          { text: 'Cancel' },
-          { text: 'Connect', onPress: () => { /* In real mobile app: Linking.openURL(data.authorization_url) */ Alert.alert('Info', 'Google Drive OAuth will open in browser. Add GOOGLE_CLIENT_ID to backend .env to enable.'); } },
-        ]);
+        // One-click: open Google OAuth directly in browser
+        if (data.authorization_url) {
+          await Linking.openURL(data.authorization_url);
+        }
       } else {
         const err = await res.json();
-        Alert.alert('Info', err.detail || 'Google Drive not available');
+        Alert.alert('Google Drive', err.detail || 'Not available yet. Admin needs to configure Google Drive API credentials.');
       }
-    } catch (e) { Alert.alert('Info', 'Google Drive connection not available yet'); }
+    } catch (e) {
+      Alert.alert('Google Drive', 'Google Drive is not configured yet. Contact admin to set up Google Drive API.');
+    }
   };
 
   const fmtDate = (d: string) => {
