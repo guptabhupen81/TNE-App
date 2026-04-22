@@ -189,6 +189,14 @@ async def verify_otp(req: VerifyOTPRequest):
     )
     if not otp_doc:
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+    # Check expiry (10 minutes)
+    expires_at = otp_doc.get("expires_at", "")
+    if expires_at:
+        exp_dt = datetime.fromisoformat(expires_at) if isinstance(expires_at, str) else expires_at
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+        if exp_dt < datetime.now(timezone.utc):
+            raise HTTPException(status_code=400, detail="OTP has expired. Please request a new one.")
     await db.otp_codes.update_one(
         {"email": req.email, "otp": req.otp}, {"$set": {"used": True}}
     )
@@ -249,6 +257,27 @@ async def update_profile(req: UpdateProfileRequest, request: Request):
     )
     updated = await db.users.find_one({"user_id": user["user_id"]}, {"_id": 0})
     return serialize_doc(updated)
+
+
+# ─── User Preferences ────────────────────────────────────────────────────────
+class SavePrefsRequest(BaseModel):
+    prefs: dict
+
+@api_router.get("/preferences")
+async def get_preferences(request: Request):
+    user = await get_current_user(request)
+    doc = await db.user_preferences.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return doc.get("prefs", {}) if doc else {}
+
+@api_router.put("/preferences")
+async def save_preferences(req: SavePrefsRequest, request: Request):
+    user = await get_current_user(request)
+    await db.user_preferences.update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {"user_id": user["user_id"], "prefs": req.prefs}},
+        upsert=True,
+    )
+    return req.prefs
 
 
 # ─── Task Routes ──────────────────────────────────────────────────────────────
@@ -617,6 +646,10 @@ async def create_backup(req: CreateBackupRequest, request: Request):
         {"$or": [{"to_email": user["email"]}, {"to_user_id": uid}]}, {"_id": 0}
     ).to_list(1000)
 
+    # Include user preferences in backup
+    prefs_doc = await db.user_preferences.find_one({"user_id": uid}, {"_id": 0})
+    user_prefs = prefs_doc.get("prefs", {}) if prefs_doc else {}
+
     backup_data = {
         "version": BACKUP_VERSION,
         "app": "DailyAssist",
@@ -626,6 +659,7 @@ async def create_backup(req: CreateBackupRequest, request: Request):
         "expenses": [serialize_doc(e) for e in expenses],
         "invitations_sent": [serialize_doc(i) for i in invitations_sent],
         "invitations_received": [serialize_doc(i) for i in invitations_recv],
+        "preferences": user_prefs,
     }
 
     encrypted = encrypt_backup(backup_data, req.password)
@@ -688,11 +722,18 @@ async def restore_backup(req: RestoreBackupRequest, request: Request):
     if data.get("expenses"):
         await db.expenses.insert_many([{**e, "_restored": True} for e in data["expenses"]])
 
+    # Restore preferences
+    if data.get("preferences"):
+        await db.user_preferences.update_one(
+            {"user_id": uid}, {"$set": {"user_id": uid, "prefs": data["preferences"]}}, upsert=True
+        )
+
     logger.info(f"Backup restored for {uid}: {req.backup_id}")
     return {
         "message": "Backup restored successfully",
         "tasks_restored": len(data.get("tasks", [])),
         "expenses_restored": len(data.get("expenses", [])),
+        "preferences_restored": bool(data.get("preferences")),
     }
 
 

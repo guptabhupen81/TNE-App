@@ -24,6 +24,10 @@ export default function ExpensesScreen() {
   const [cache, setCache] = useState<Record<string, Expense[] | null>>({ pending: null, updated: null });
   const [tab, setTab] = useState<Tab>('pending');
   const [sortOrder, setSortOrder] = useState<'desc'|'asc'>('desc');
+
+  useEffect(() => { AsyncStorage.getItem('exp_sort').then(v => { if (v === 'asc' || v === 'desc') setSortOrder(v); }); }, []);
+  const changeSortOrder = () => { const next = sortOrder === 'asc' ? 'desc' : 'asc'; setSortOrder(next); AsyncStorage.setItem('exp_sort', next); };
+
   const [searchQuery, setSearchQuery] = useState('');
   const [filterBy, setFilterBy] = useState('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -124,7 +128,7 @@ export default function ExpensesScreen() {
       <KeyboardAvoidingView style={st.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={st.header}>
           <Text style={st.title}>Expenses</Text>
-          <TouchableOpacity testID="expense-sort-button" onPress={() => setSortOrder(s => s === 'asc' ? 'desc' : 'asc')} style={st.sortBtn}>
+          <TouchableOpacity testID="expense-sort-button" onPress={changeSortOrder} style={st.sortBtn}>
             <Ionicons name={sortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} size={16} color={C.text} />
             <Text style={st.sortText}>{sortOrder === 'asc' ? 'Oldest' : 'Newest'}</Text>
           </TouchableOpacity>
@@ -148,11 +152,14 @@ export default function ExpensesScreen() {
           )}
         </View>
         <View style={st.tabRow}>
-          {(['pending','updated'] as Tab[]).map(t => (
-            <TouchableOpacity key={t} testID={`expense-tab-${t}`} style={[st.tabBtn, tab === t && (t === 'pending' ? st.tabOn : st.tabOnG)]} onPress={() => switchTab(t)}>
-              <Text style={[st.tabText, tab === t && st.tabTextOn]}>{t === 'pending' ? 'Pending' : 'Updated'}</Text>
-            </TouchableOpacity>
-          ))}
+          {(['pending','updated'] as Tab[]).map(t => {
+            const count = t === 'pending' && cache.pending ? cache.pending.length : 0;
+            return (
+              <TouchableOpacity key={t} testID={`expense-tab-${t}`} style={[st.tabBtn, tab === t && (t === 'pending' ? st.tabOn : st.tabOnG)]} onPress={() => switchTab(t)}>
+                <Text style={[st.tabText, tab === t && st.tabTextOn]}>{t === 'pending' ? `Pending${count > 0 ? ` (${count})` : ''}` : 'Updated'}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
         {isLoading ? (
           <View style={st.center}><ActivityIndicator size="small" color={C.accent} /><Text style={st.loadingText}>Loading...</Text></View>

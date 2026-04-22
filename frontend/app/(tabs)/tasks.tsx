@@ -24,6 +24,11 @@ export default function TasksScreen() {
   const [cache, setCache] = useState<Record<string, Task[] | null>>({ pending: null, completed: null });
   const [tab, setTab] = useState<Tab>('pending');
   const [sortOrder, setSortOrder] = useState<'asc'|'desc'>('asc');
+
+  // Persist sorting
+  useEffect(() => { AsyncStorage.getItem('task_sort').then(v => { if (v === 'asc' || v === 'desc') setSortOrder(v); }); }, []);
+  const changeSortOrder = () => { const next = sortOrder === 'asc' ? 'desc' : 'asc'; setSortOrder(next); AsyncStorage.setItem('task_sort', next); };
+
   const [searchQuery, setSearchQuery] = useState('');
   const [filterBy, setFilterBy] = useState('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -121,7 +126,7 @@ export default function TasksScreen() {
       <KeyboardAvoidingView style={st.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={st.header}>
           <Text style={st.title}>Tasks</Text>
-          <TouchableOpacity testID="task-sort-button" onPress={() => setSortOrder(s => s === 'asc' ? 'desc' : 'asc')} style={st.sortBtn}>
+          <TouchableOpacity testID="task-sort-button" onPress={changeSortOrder} style={st.sortBtn}>
             <Ionicons name={sortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} size={16} color={C.text} />
             <Text style={st.sortText}>{sortOrder === 'asc' ? 'Oldest' : 'Newest'}</Text>
           </TouchableOpacity>
@@ -146,11 +151,14 @@ export default function TasksScreen() {
           )}
         </View>
         <View style={st.tabRow}>
-          {(['pending','completed'] as Tab[]).map(t => (
-            <TouchableOpacity key={t} testID={`tab-${t}`} style={[st.tabBtn, tab === t && st.tabOn]} onPress={() => switchTab(t)}>
-              <Text style={[st.tabText, tab === t && st.tabTextOn]}>{t === 'pending' ? 'Pending' : 'Completed'}</Text>
-            </TouchableOpacity>
-          ))}
+          {(['pending','completed'] as Tab[]).map(t => {
+            const count = t === 'pending' && cache.pending ? cache.pending.length : 0;
+            return (
+              <TouchableOpacity key={t} testID={`tab-${t}`} style={[st.tabBtn, tab === t && st.tabOn]} onPress={() => switchTab(t)}>
+                <Text style={[st.tabText, tab === t && st.tabTextOn]}>{t === 'pending' ? `Pending${count > 0 ? ` (${count})` : ''}` : 'Completed'}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
         {isLoading ? (
           <View style={st.center}><ActivityIndicator size="small" color={C.primary} /><Text style={st.loadingText}>Loading...</Text></View>

@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, SafeAreaView, ScrollView } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuth } from '../context/AuthContext';
 import { Ionicons } from '@expo/vector-icons';
 
+const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0', error: '#FF6B6B' };
 
 export default function VerifyOTPScreen() {
@@ -11,14 +12,32 @@ export default function VerifyOTPScreen() {
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [resendTimer, setResendTimer] = useState(30);
+  const [resending, setResending] = useState(false);
   const { login } = useAuth();
   const router = useRouter();
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    timerRef.current = setInterval(() => setResendTimer(p => { if (p <= 1) { clearInterval(timerRef.current!); return 0; } return p - 1; }), 1000);
+    return () => { if (timerRef.current) clearInterval(timerRef.current); };
+  }, []);
+
+  const handleResend = async () => {
+    if (resendTimer > 0) return;
+    setResending(true); setError('');
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/auth/send-otp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+      if (res.ok) { setResendTimer(30); timerRef.current = setInterval(() => setResendTimer(p => { if (p <= 1) { clearInterval(timerRef.current!); return 0; } return p - 1; }), 1000); }
+      else { const d = await res.json(); setError(d.detail || 'Failed to resend'); }
+    } catch (e) { setError('Network error'); }
+    finally { setResending(false); }
+  };
 
   const handleVerify = async () => {
     if (otp.length !== 6) { setError('Please enter a 6-digit OTP'); return; }
     setLoading(true); setError('');
     try {
-      const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
       const res = await fetch(`${BACKEND_URL}/api/auth/verify-otp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, otp }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Verification failed');
@@ -45,6 +64,15 @@ export default function VerifyOTPScreen() {
             <TouchableOpacity testID="verify-otp-button" style={[s.btn, loading && s.btnOff]} onPress={handleVerify} disabled={loading} activeOpacity={0.7}>
               {loading ? <ActivityIndicator color="#FFF" /> : <Text style={s.btnText}>Verify & Continue</Text>}
             </TouchableOpacity>
+            <View style={s.resendRow}>
+              {resendTimer > 0 ? (
+                <Text style={s.resendWait}>Resend OTP in {resendTimer}s</Text>
+              ) : (
+                <TouchableOpacity testID="resend-otp-button" onPress={handleResend} disabled={resending}>
+                  <Text style={s.resendLink}>{resending ? 'Sending...' : 'Resend OTP'}</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -68,4 +96,7 @@ const s = StyleSheet.create({
   btn: { backgroundColor: C.text, borderRadius: 10, paddingVertical: 14, alignItems: 'center' },
   btnOff: { opacity: 0.6 },
   btnText: { fontSize: 15, fontWeight: '700', color: '#FFF' },
+  resendRow: { alignItems: 'center', marginTop: 16 },
+  resendWait: { fontSize: 13, color: C.muted, fontWeight: '500' },
+  resendLink: { fontSize: 14, fontWeight: '700', color: C.primary },
 });
