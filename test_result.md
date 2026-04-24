@@ -187,6 +187,12 @@ frontend:
         - working: true
           agent: "testing"
           comment: "Frontend smoke test on mobile 390x844 web preview PASSED for steps 1-6 and bonus items. Step 1 ✅ Groups screen renders with title + '+ New' (create-group-btn). Step 2 ✅ Create modal opens with name, access-full/view, scope-tasks/expenses/both inputs and correct empty-state 'No invitees yet. Invite someone from Profile first.' Step 3 ✅ Name 'Smoke Group', Full + Both, Create. Step 4 ✅ New row visible under 'My Groups' with testID=group-<group_id>. Step 5 ✅ Detail modal shows 'Smoke Group', 'Owner · Full Access · Tasks & Expenses', 'Members (0)'. Step 6 ✅ detail-close dismisses the modal. Bonus ✅ Tab navigation Tasks/Expenses/Profile/Groups no crashes; Tasks tab quick-add ('Buy milk') works. Step 7-8 LIMITATION (not a product bug): on React-Native-Web, Alert.alert() falls back to window.alert() and does NOT invoke the destructive-button onPress callback, so the UI-driven 'Discontinue Group' confirmation cannot be exercised via the web preview. We clicked discontinue-btn (renders correctly, no crash) and separately called PUT /api/groups/{id}/discontinue which returned 200, but the Groups screen only re-fetches on mount / AppState change / 20s interval, so the 'Inactive Groups' section didn't appear during the short test window. Backend discontinue flow and the inactive-section rendering logic are already covered by backend tests and code review. No red screens, no console errors."
+        - working: true
+          agent: "main"
+          comment: "Added /app/frontend/utils/confirm.ts — cross-platform confirm using window.confirm on web + Alert.alert on native. Updated groups.tsx to use it for Discontinue/Leave."
+        - working: true
+          agent: "testing"
+          comment: "Retest PASSED (9/9 steps). Discontinue flow now fully works on web preview: window.confirm fires, group moves to 'Inactive Groups' with strikethrough + INACTIVE badge and is removed from 'My Groups'. Screenshot at /app/.screenshots/groups_inactive_final.png."
 
   - task: "Tasks/Expenses filter + assignee dropdown show active groups"
     implemented: true
