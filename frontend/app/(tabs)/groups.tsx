@@ -5,6 +5,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/AuthContext';
+import { confirm } from '../../utils/confirm';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0', error: '#FF6B6B' };
 
@@ -84,7 +85,7 @@ export default function GroupsScreen() {
     if (r.ok) fetchAll();
   };
   const leave = async (gid: string) => {
-    Alert.alert('Leave Group', 'You will lose access to tasks/expenses of this group.', [
+    confirm('Leave Group', 'You will lose access to tasks/expenses of this group.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Leave', style: 'destructive', onPress: async () => {
         const r = await apiFetch(`/groups/${gid}/leave`, { method: 'PUT' });
@@ -93,7 +94,7 @@ export default function GroupsScreen() {
     ]);
   };
   const discontinue = async (gid: string) => {
-    Alert.alert('Discontinue Group', 'Group will stop appearing in Assignee and Filters. Existing items stay visible to members.', [
+    confirm('Discontinue Group', 'Group will stop appearing in Assignee and Filters. Existing items stay visible to members.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Discontinue', style: 'destructive', onPress: async () => {
         const r = await apiFetch(`/groups/${gid}/discontinue`, { method: 'PUT' });
