@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet, SafeAreaView, ScrollView,
-  Alert, ActivityIndicator, KeyboardAvoidingView, Platform,
+  Alert, ActivityIndicator, KeyboardAvoidingView, Platform, Switch, AppState,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -31,8 +31,12 @@ const fmtSize = (b: number) => b < 1024 ? `${b}B` : `${(b / 1024).toFixed(1)}KB`
 
 const stamp = () => {
   const d = new Date();
-  return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}-${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}${String(d.getSeconds()).padStart(2,'0')}`;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `TNE_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 };
+
+const HOURS = [0, 2, 6, 8, 12, 18, 22];
+const fmtHour = (h: number) => `${h === 0 ? 12 : h > 12 ? h - 12 : h}:00 ${h < 12 ? 'AM' : 'PM'}`;
 
 export default function BackupScreen() {
   const { apiFetch } = useAuth();
@@ -52,6 +56,10 @@ export default function BackupScreen() {
   // UI
   const [backing, setBacking] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  // Schedule (local auto backup)
+  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedHour, setSchedHour] = useState(2);
+  const [lastAuto, setLastAuto] = useState<number | null>(null);
 
   const listBackups = useCallback(async () => {
     try {
@@ -76,11 +84,62 @@ export default function BackupScreen() {
       await listBackups();
       const pw = await AsyncStorage.getItem('backup_password');
       if (pw) { setSavedPassword(pw); setHasPassword(true); }
+      const se = await AsyncStorage.getItem('backup_sched_enabled');
+      if (se === '1') setSchedEnabled(true);
+      const sh = await AsyncStorage.getItem('backup_sched_hour');
+      if (sh) { const n = parseInt(sh, 10); if (!Number.isNaN(n)) setSchedHour(n); }
+      const la = await AsyncStorage.getItem('backup_last_auto');
+      if (la) { const n = parseInt(la, 10); if (!Number.isNaN(n)) setLastAuto(n); }
     } catch { /* ignore */ }
     finally { setLoading(false); }
   }, [listBackups]);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
+
+  // Local auto-backup: run if enabled, password set, and >20h since last
+  const runAutoBackupIfDue = useCallback(async () => {
+    try {
+      if (!schedEnabled || !savedPassword) return;
+      const now = Date.now();
+      if (lastAuto && now - lastAuto < 20 * 60 * 60 * 1000) return;
+      await autoBackup();
+    } catch { /* ignore */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schedEnabled, savedPassword, lastAuto]);
+
+  useEffect(() => { runAutoBackupIfDue(); }, [runAutoBackupIfDue]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', s => { if (s === 'active') runAutoBackupIfDue(); });
+    return () => sub.remove();
+  }, [runAutoBackupIfDue]);
+
+  const autoBackup = async () => {
+    if (!savedPassword) return;
+    try {
+      const res = await apiFetch('/backup/create', { method: 'POST', body: JSON.stringify({ password: savedPassword }) });
+      if (!res.ok) return;
+      const data = await res.json();
+      await ensureDir();
+      const name = `${stamp()}.dab`;
+      await FileSystem.writeAsStringAsync(BACKUP_DIR + name, data.blob, { encoding: FileSystem.EncodingType.UTF8 });
+      await pruneOld(10);
+      const now = Date.now();
+      await AsyncStorage.setItem('backup_last_auto', String(now));
+      setLastAuto(now);
+      await listBackups();
+    } catch { /* ignore */ }
+  };
+
+  const toggleSchedule = async (v: boolean) => {
+    if (v && !savedPassword) { Alert.alert('Password needed', 'Set an encryption password first'); return; }
+    setSchedEnabled(v);
+    await AsyncStorage.setItem('backup_sched_enabled', v ? '1' : '0');
+  };
+
+  const changeHour = async (h: number) => {
+    setSchedHour(h);
+    await AsyncStorage.setItem('backup_sched_hour', String(h));
+  };
 
   const savePassword = async () => {
     if (pw1.length < 4) { Alert.alert('Error', 'Password must be at least 4 characters'); return; }
@@ -107,7 +166,7 @@ export default function BackupScreen() {
       const data = await res.json();
       // Save encrypted blob to local AppData
       await ensureDir();
-      const name = `dailyassist-${stamp()}.dab`;
+      const name = `${stamp()}.dab`;
       const uri = BACKUP_DIR + name;
       await FileSystem.writeAsStringAsync(uri, data.blob, { encoding: FileSystem.EncodingType.UTF8 });
       // Prune to last 10
@@ -261,6 +320,28 @@ export default function BackupScreen() {
             {!hasPassword && <Text style={st.warnText}>Set encryption password first</Text>}
           </View>
 
+          {/* Auto Backup Schedule (local) */}
+          <View style={st.section}>
+            <View style={st.rowBetween}>
+              <Text style={st.sectionTitle}>Daily Auto Backup</Text>
+              <Switch testID="schedule-toggle" value={schedEnabled} onValueChange={toggleSchedule} trackColor={{ false: '#DDD', true: C.primary }} thumbColor="#FFF" />
+            </View>
+            <Text style={st.hint}>Automatically creates a local backup when you open the app after the set time, once per day.</Text>
+            {schedEnabled && (
+              <>
+                <Text style={st.subLabel}>Preferred time</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.hourRow}>
+                  {HOURS.map(h => (
+                    <TouchableOpacity key={h} testID={`hour-${h}`} style={[st.hourChip, schedHour === h && st.hourChipOn]} onPress={() => changeHour(h)}>
+                      <Text style={[st.hourText, schedHour === h && st.hourTextOn]}>{fmtHour(h)}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+                {lastAuto && <Text style={st.lastBackup}>Last auto backup: {fmtDate(Math.floor(lastAuto / 1000))}</Text>}
+              </>
+            )}
+          </View>
+
           {/* Backup History */}
           <View style={st.section}>
             <Text style={st.sectionTitle}>Local Backups ({backups.length})</Text>
@@ -350,6 +431,12 @@ const st = StyleSheet.create({
   selLabel: { fontSize: 13, fontWeight: '700', color: C.text },
   selLabelEmpty: { fontWeight: '500', color: C.muted },
   selHint: { fontSize: 11, color: C.muted, marginTop: 1 },
+  hourRow: { gap: 8, marginTop: 8, marginBottom: 8 },
+  hourChip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 16, backgroundColor: '#F0F0F0' },
+  hourChipOn: { backgroundColor: C.primary },
+  hourText: { fontSize: 12, fontWeight: '600', color: C.muted },
+  hourTextOn: { color: C.text },
+  lastBackup: { fontSize: 11, color: C.muted, marginTop: 6 },
   importedBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, backgroundColor: '#E8FFF0', borderRadius: 8, marginBottom: 8 },
   importedText: { flex: 1, fontSize: 12, fontWeight: '600', color: C.text },
   pwSetRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
