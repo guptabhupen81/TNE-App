@@ -101,3 +101,108 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+
+
+user_problem_statement: Remove Google Drive backup feature. Create local encrypted backup files in AppData folder. User can download the backup file to Downloads, and restore from AppData or device picker. Add Groups feature - users can create groups from existing invitees, groups have Full/View access and scope of Tasks/Expenses/Both. Invitees must accept group invites each time. Group names should appear in Assignee dropdown and in top filter for Tasks and Expenses. Owner can discontinue (inactive) groups; inactive groups still visible in Groups screen but no longer appear in Assignee/Filter.
+
+backend:
+  - task: "Remove Google Drive routes and migrate backup to blob-based API"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Removed /api/drive/* endpoints and schedule/auto/list routes. /api/backup/create now returns {blob, size_kb, task_count, expense_count, created_at}. /api/backup/restore now accepts {password, blob} (no backup_id). Groups and preferences included in backup."
+        - working: true
+          agent: "testing"
+          comment: "Verified. All 6 removed endpoints return 404 (GET /drive/status, /drive/connect, /drive/callback, /backup/list; POST /backup/schedule, /backup/auto). POST /api/backup/create returns {blob, size_kb, task_count, expense_count, created_at} with no backup_id. POST /api/backup/restore accepts {password, blob}, successfully restores tasks/expenses/groups/preferences. Short-password validation works (400). Wrong password returns 400. Corrupted blob returns 400."
+
+  - task: "Groups CRUD with RBAC (create/list/add/remove/accept/reject/leave/discontinue/update)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "New endpoints: POST /api/groups, GET /api/groups (owned/joined/pending), GET /api/groups/active (for dropdown), PUT /api/groups/{id}/members/add|remove, PUT /api/groups/{id}/accept|reject|leave|discontinue, PUT /api/groups/{id}. Only owner can add/remove members and discontinue. Only accepted connections can be added. Members must accept invite. Owner cannot leave. Inactive groups hidden from active list."
+        - working: true
+          agent: "testing"
+          comment: "All 10 group endpoints verified. Create filters out non-connections silently; validates access_type/scope with 400. GET /groups correctly splits owned/joined/pending. /groups/active only returns active groups where user is owner or accepted member. RBAC solid: non-owner gets 403 on add/remove/discontinue/edit. Owner cannot add non-connection (400). Owner cannot leave (400). Accept flips accepted=true and adds joined_at; reject and leave pull user from members. Discontinue sets status=inactive; group disappears from /groups/active but remains in /groups."
+
+  - task: "Tasks/Expenses group assignment support and visibility filtering"
+    implemented: true
+    working: false
+    file: "backend/server.py"
+    stuck_count: 1
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "assigned_to accepts 'group:<group_id>' format. Task/Expense creators must be members of active group. Fetch includes items assigned to active groups user is accepted member of. Filter supports 'group:<id>'."
+        - working: false
+          agent: "testing"
+          comment: "Core flows work: POST /tasks and /expenses with assigned_to='group:{id}' succeed for owner/accepted members and return 403 for non-members; items appear in members' lists after accepting; filter=group:{id} correctly narrows results. BUG / SPEC VIOLATION: After owner discontinues a group (status=inactive), tasks/expenses assigned to that group are no longer visible to member B (only visible to B if B was the creator). Per spec: 'Inactive groups: items still visible to existing members but group not in /groups/active.' Root cause: get_tasks and get_expenses call get_user_groups(active_only=True), so assignments like 'group:<inactive_id>' are excluded from or_clauses and members lose visibility. Fix: include inactive groups (where user is accepted member or owner) in the or_clauses for tasks/expenses fetch; keep /groups/active as-is."
+
+frontend:
+  - task: "Local backup screen (AppData + Download + Browse device picker)"
+    implemented: true
+    working: "NA"
+    file: "frontend/app/backup.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Replaced Drive-based backup with local file storage using expo-file-system (legacy). Files stored in documentDirectory/backups/ as .dab. Download via expo-sharing, Browse device via expo-document-picker, Restore from local or imported. Keeps last 10 backups."
+
+  - task: "Groups tab screen (pending invites, owned/joined/inactive, create/manage)"
+    implemented: true
+    working: "NA"
+    file: "frontend/app/(tabs)/groups.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "New tab with Pending Invites section (accept/reject), My Groups (owned), Joined Groups, Inactive Groups (read-only). Create Group modal picks from invitees, select access & scope. Detail modal shows members, add/remove (owner), leave (member), discontinue (owner)."
+
+  - task: "Tasks/Expenses filter + assignee dropdown show active groups"
+    implemented: true
+    working: "NA"
+    file: "frontend/app/(tabs)/tasks.tsx, frontend/app/(tabs)/expenses.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Added /groups/active fetch. Active groups appear as pink-dot filter chips and in assign modal as 'Name (group)'. Inactive groups excluded."
+
+metadata:
+  created_by: "main_agent"
+  version: "1.1"
+  test_sequence: 1
+  run_ui: false
+
+test_plan:
+  current_focus:
+    - "Tasks/Expenses group assignment support and visibility filtering"
+  stuck_tasks: []
+  test_all: false
+  test_priority: "high_first"
+
+agent_communication:
+    - agent: "main"
+      message: "Major refactor complete. Removed Google Drive backup (all /api/drive/* routes), migrated backup endpoints to blob-based (create returns blob, restore takes blob). Added Groups feature end-to-end (backend collection + 10 endpoints, Groups tab with invite/manage flow, group-based Task/Expense assignment and filtering). Please test all 3 backend tasks. Credentials: any email (OTP in /var/log/supervisor/backend.*.log) or guptabhupen@gmail.com via Resend. Scope values must be 'tasks'|'expenses'|'both', access_type 'full'|'view'. Group assigned_to format 'group:<group_id>'."
+    - agent: "testing"
+      message: "Backend testing complete: 60/61 assertions PASS. PASS areas: removed Drive/backup endpoints return 404; new blob-based backup create/restore including password validation, wrong-password, corrupted-blob; full Groups CRUD with RBAC (create, list owned/joined/pending, /groups/active, add/remove, accept/reject/leave, discontinue, update); invalid access_type/scope rejected; non-owner/non-connection restrictions enforced; owner cannot leave; task/expense group assignment works for owner and accepted members; filter=group:{id} works. 1 FAIL — SPEC VIOLATION: after a group is discontinued (status=inactive), tasks and expenses assigned to that group are no longer visible to non-creator members. Spec says items should still be visible to existing members even when the group is inactive. Fix in backend/server.py get_tasks and get_expenses: pass active_only=False when collecting group assignments for or_clauses (or run two queries — active for the dropdown/filter, but include inactive for membership-based visibility). /groups/active must keep the active-only behaviour. Regression for auth/invitations/preferences/tasks/expenses all green."

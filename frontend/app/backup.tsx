@@ -1,67 +1,86 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, SafeAreaView, ScrollView, Alert, ActivityIndicator, Switch, Linking } from 'react-native';
+import {
+  View, Text, TextInput, TouchableOpacity, StyleSheet, SafeAreaView, ScrollView,
+  Alert, ActivityIndicator, KeyboardAvoidingView, Platform,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
+import * as DocumentPicker from 'expo-document-picker';
 import { useAuth } from '../context/AuthContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0', error: '#FF6B6B' };
-const HOURS = [0, 2, 6, 8, 12, 18, 22];
-const fmtHour = (h: number) => `${h === 0 ? 12 : h > 12 ? h - 12 : h}:00 ${h < 12 ? 'AM' : 'PM'}`;
 
-interface Backup { backup_id: string; size_kb: number; task_count: number; expense_count: number; created_at: string; uploaded_to_drive: boolean; }
+const BACKUP_DIR = (FileSystem.documentDirectory || '') + 'backups/';
+
+interface LocalBackup { name: string; uri: string; size: number; modTime: number; }
+
+const ensureDir = async () => {
+  const info = await FileSystem.getInfoAsync(BACKUP_DIR);
+  if (!info.exists) await FileSystem.makeDirectoryAsync(BACKUP_DIR, { intermediates: true });
+};
+
+const fmtDate = (ts: number) => {
+  const d = new Date(ts * 1000);
+  return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+};
+
+const fmtSize = (b: number) => b < 1024 ? `${b}B` : `${(b / 1024).toFixed(1)}KB`;
+
+const stamp = () => {
+  const d = new Date();
+  return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}-${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}${String(d.getSeconds()).padStart(2,'0')}`;
+};
 
 export default function BackupScreen() {
   const { apiFetch } = useAuth();
   const router = useRouter();
-  const [backups, setBackups] = useState<Backup[]>([]);
-  const [schedule, setSchedule] = useState({ enabled: false, hour: 2, has_password: false, last_auto_backup: null as string | null });
-  const [driveConfigured, setDriveConfigured] = useState(false);
-  const [driveConnected, setDriveConnected] = useState(false);
-  // Password management - single password for all backups
+  const [backups, setBackups] = useState<LocalBackup[]>([]);
+  const [loading, setLoading] = useState(true);
   const [hasPassword, setHasPassword] = useState(false);
   const [showSetPassword, setShowSetPassword] = useState(false);
-  const [pw1, setPw1] = useState('');
-  const [pw2, setPw2] = useState('');
-  const [showPw1, setShowPw1] = useState(false);
-  const [showPw2, setShowPw2] = useState(false);
+  const [pw1, setPw1] = useState(''); const [pw2, setPw2] = useState('');
+  const [showPw1, setShowPw1] = useState(false); const [showPw2, setShowPw2] = useState(false);
   const [savedPassword, setSavedPassword] = useState('');
   // Restore
   const [restorePassword, setRestorePassword] = useState('');
   const [showRestorePw, setShowRestorePw] = useState(false);
-  const [selectedRestore, setSelectedRestore] = useState<string | null>(null);
-  // Schedule
-  const [schedHour, setSchedHour] = useState(2);
-  const [schedEnabled, setSchedEnabled] = useState(false);
-  // UI state
-  const [loading, setLoading] = useState(true);
+  const [selectedRestore, setSelectedRestore] = useState<LocalBackup | null>(null);
+  const [importedBlob, setImportedBlob] = useState<{ name: string; blob: string } | null>(null);
+  // UI
   const [backing, setBacking] = useState(false);
   const [restoring, setRestoring] = useState(false);
 
+  const listBackups = useCallback(async () => {
+    try {
+      await ensureDir();
+      const files = await FileSystem.readDirectoryAsync(BACKUP_DIR);
+      const items: LocalBackup[] = [];
+      for (const f of files) {
+        if (!f.endsWith('.dab')) continue;
+        const uri = BACKUP_DIR + f;
+        const info = await FileSystem.getInfoAsync(uri);
+        if (info.exists) {
+          items.push({ name: f, uri, size: (info as any).size || 0, modTime: (info as any).modificationTime || 0 });
+        }
+      }
+      items.sort((a, b) => b.modTime - a.modTime);
+      setBackups(items);
+    } catch (e) { console.error('list backups', e); }
+  }, []);
+
   const fetchAll = useCallback(async () => {
     try {
-      const [bkRes, schRes, drRes] = await Promise.all([
-        apiFetch('/backup/list'), apiFetch('/backup/schedule'), apiFetch('/drive/status'),
-      ]);
-      if (bkRes.ok) setBackups(await bkRes.json());
-      if (schRes.ok) {
-        const s = await schRes.json();
-        setSchedule(s); setSchedEnabled(s.enabled); setSchedHour(s.hour);
-        if (s.has_password) setHasPassword(true);
-      }
-      if (drRes.ok) {
-        const d = await drRes.json();
-        setDriveConfigured(d.configured); setDriveConnected(d.connected);
-      }
-      // Load saved password from local storage
+      await listBackups();
       const pw = await AsyncStorage.getItem('backup_password');
       if (pw) { setSavedPassword(pw); setHasPassword(true); }
-    } catch (e) {}
+    } catch { /* ignore */ }
     finally { setLoading(false); }
-  }, [apiFetch]);
+  }, [listBackups]);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
-  useEffect(() => { apiFetch('/backup/auto', { method: 'POST' }).catch(() => {}); }, [apiFetch]);
 
   const savePassword = async () => {
     if (pw1.length < 4) { Alert.alert('Error', 'Password must be at least 4 characters'); return; }
@@ -69,86 +88,124 @@ export default function BackupScreen() {
     await AsyncStorage.setItem('backup_password', pw1);
     setSavedPassword(pw1); setHasPassword(true); setShowSetPassword(false);
     setPw1(''); setPw2('');
-    // Also save to server for auto-backup
-    await apiFetch('/backup/schedule', { method: 'PUT', body: JSON.stringify({ enabled: schedEnabled, hour: schedHour, password: pw1 }) });
-    Alert.alert('Saved', 'Encryption password set successfully');
+    Alert.alert('Saved', 'Encryption password set');
   };
 
   const createBackup = async () => {
     if (!savedPassword) { setShowSetPassword(true); return; }
     setBacking(true);
     try {
-      // Save preferences before backup
       const prefs = {
-        task_sort: await AsyncStorage.getItem('task_sort') || 'asc',
-        exp_sort: await AsyncStorage.getItem('exp_sort') || 'desc',
-        task_assignedTo: await AsyncStorage.getItem('task_assignedTo') || 'self',
-        exp_assignedTo: await AsyncStorage.getItem('exp_assignedTo') || 'self',
+        task_sort: (await AsyncStorage.getItem('task_sort')) || 'asc',
+        exp_sort: (await AsyncStorage.getItem('exp_sort')) || 'desc',
+        task_assignedTo: (await AsyncStorage.getItem('task_assignedTo')) || 'self',
+        exp_assignedTo: (await AsyncStorage.getItem('exp_assignedTo')) || 'self',
       };
       await apiFetch('/preferences', { method: 'PUT', body: JSON.stringify({ prefs }) });
       const res = await apiFetch('/backup/create', { method: 'POST', body: JSON.stringify({ password: savedPassword }) });
-      if (res.ok) {
-        const data = await res.json();
-        Alert.alert('Backup Created', `${data.task_count} tasks, ${data.expense_count} expenses (${data.size_kb}KB)`);
-        fetchAll();
-      } else { const err = await res.json(); Alert.alert('Error', err.detail || 'Backup failed'); }
+      if (!res.ok) { const err = await res.json(); Alert.alert('Error', err.detail || 'Backup failed'); return; }
+      const data = await res.json();
+      // Save encrypted blob to local AppData
+      await ensureDir();
+      const name = `dailyassist-${stamp()}.dab`;
+      const uri = BACKUP_DIR + name;
+      await FileSystem.writeAsStringAsync(uri, data.blob, { encoding: FileSystem.EncodingType.UTF8 });
+      // Prune to last 10
+      await pruneOld(10);
+      await listBackups();
+      Alert.alert('Backup Saved', `${data.task_count} tasks, ${data.expense_count} expenses\n${name}`);
     } catch (e) { Alert.alert('Error', 'Backup failed'); }
     finally { setBacking(false); }
   };
 
-  const restoreBackup = async () => {
-    if (!selectedRestore || restorePassword.length < 4) { Alert.alert('Error', 'Enter your backup password'); return; }
-    Alert.alert('Restore Backup', 'This will replace all your current data. Continue?', [
+  const pruneOld = async (keep: number) => {
+    const files = await FileSystem.readDirectoryAsync(BACKUP_DIR);
+    const dab = files.filter(f => f.endsWith('.dab'));
+    const infos: { name: string; mt: number }[] = [];
+    for (const f of dab) {
+      const info = await FileSystem.getInfoAsync(BACKUP_DIR + f);
+      if (info.exists) infos.push({ name: f, mt: (info as any).modificationTime || 0 });
+    }
+    infos.sort((a, b) => b.mt - a.mt);
+    const toDelete = infos.slice(keep);
+    for (const f of toDelete) {
+      try { await FileSystem.deleteAsync(BACKUP_DIR + f.name, { idempotent: true }); } catch { /* ignore */ }
+    }
+  };
+
+  const downloadBackup = async (b: LocalBackup) => {
+    try {
+      const available = await Sharing.isAvailableAsync();
+      if (!available) { Alert.alert('Unavailable', 'Sharing is not available on this device'); return; }
+      await Sharing.shareAsync(b.uri, {
+        dialogTitle: 'Save backup to Downloads',
+        mimeType: 'application/octet-stream',
+        UTI: 'public.data',
+      });
+    } catch (e: any) { Alert.alert('Error', e?.message || 'Could not share'); }
+  };
+
+  const deleteBackup = async (b: LocalBackup) => {
+    Alert.alert('Delete Backup', `Delete ${b.name}?`, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Restore', style: 'destructive', onPress: async () => {
-        setRestoring(true);
-        try {
-          const res = await apiFetch('/backup/restore', { method: 'POST', body: JSON.stringify({ password: restorePassword, backup_id: selectedRestore }) });
-          if (res.ok) {
-            const data = await res.json();
-            // Restore preferences locally
-            if (data.preferences_restored) {
-              const prefsRes = await apiFetch('/preferences');
-              if (prefsRes.ok) {
-                const prefs = await prefsRes.json();
-                if (prefs.task_sort) await AsyncStorage.setItem('task_sort', prefs.task_sort);
-                if (prefs.exp_sort) await AsyncStorage.setItem('exp_sort', prefs.exp_sort);
-                if (prefs.task_assignedTo) await AsyncStorage.setItem('task_assignedTo', prefs.task_assignedTo);
-                if (prefs.exp_assignedTo) await AsyncStorage.setItem('exp_assignedTo', prefs.exp_assignedTo);
-              }
-            }
-            Alert.alert('Restored', `${data.tasks_restored} tasks, ${data.expenses_restored} expenses restored. Settings restored.`);
-            setRestorePassword(''); setSelectedRestore(null);
-          } else { const err = await res.json(); Alert.alert('Error', err.detail || 'Restore failed'); }
-        } catch (e) { Alert.alert('Error', 'Restore failed'); }
-        finally { setRestoring(false); }
+      { text: 'Delete', style: 'destructive', onPress: async () => {
+        try { await FileSystem.deleteAsync(b.uri, { idempotent: true }); listBackups(); } catch { /* ignore */ }
       }},
     ]);
   };
 
-  const saveSchedule = async () => {
-    if (schedEnabled && !savedPassword) { setShowSetPassword(true); return; }
+  const pickFromDevice = async () => {
     try {
-      const body: any = { enabled: schedEnabled, hour: schedHour };
-      if (savedPassword) body.password = savedPassword;
-      await apiFetch('/backup/schedule', { method: 'PUT', body: JSON.stringify(body) });
-      Alert.alert('Saved', schedEnabled ? `Daily backup at ${fmtHour(schedHour)}` : 'Auto backup disabled');
-      fetchAll();
-    } catch (e) {}
-  };
-
-  const connectDrive = async () => {
-    if (!driveConfigured) {
-      Alert.alert('Google Drive', 'Google Drive integration is being set up. You\'ll be able to connect your Google account soon.');
-      return;
+      const res = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+      if (res.canceled) return;
+      const asset = res.assets?.[0];
+      if (!asset) return;
+      const content = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.UTF8 });
+      setImportedBlob({ name: asset.name, blob: content.trim() });
+      setSelectedRestore(null);
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'Could not read file. Please pick a valid .dab backup.');
     }
-    try {
-      const res = await apiFetch('/drive/connect');
-      if (res.ok) { const data = await res.json(); if (data.authorization_url) await Linking.openURL(data.authorization_url); }
-    } catch (e) { Alert.alert('Error', 'Could not connect to Google Drive'); }
   };
 
-  const fmtDate = (d: string) => { const dt = new Date(d); return `${dt.toLocaleDateString()} ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`; };
+  const restoreBackup = async () => {
+    if (restorePassword.length < 4) { Alert.alert('Error', 'Enter your backup password'); return; }
+    let blob: string | null = null;
+    let label = '';
+    if (selectedRestore) {
+      try { blob = await FileSystem.readAsStringAsync(selectedRestore.uri, { encoding: FileSystem.EncodingType.UTF8 }); label = selectedRestore.name; }
+      catch { Alert.alert('Error', 'Cannot read backup file'); return; }
+    } else if (importedBlob) {
+      blob = importedBlob.blob; label = importedBlob.name;
+    }
+    if (!blob) { Alert.alert('Error', 'Select a backup first'); return; }
+
+    Alert.alert('Restore Backup', `Replace all current data with "${label}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Restore', style: 'destructive', onPress: async () => {
+        setRestoring(true);
+        try {
+          const res = await apiFetch('/backup/restore', { method: 'POST', body: JSON.stringify({ password: restorePassword, blob }) });
+          if (!res.ok) { const err = await res.json(); Alert.alert('Error', err.detail || 'Restore failed'); return; }
+          const data = await res.json();
+          // Restore preferences locally from server
+          try {
+            const prefsRes = await apiFetch('/preferences');
+            if (prefsRes.ok) {
+              const prefs = await prefsRes.json();
+              if (prefs.task_sort) await AsyncStorage.setItem('task_sort', prefs.task_sort);
+              if (prefs.exp_sort) await AsyncStorage.setItem('exp_sort', prefs.exp_sort);
+              if (prefs.task_assignedTo) await AsyncStorage.setItem('task_assignedTo', prefs.task_assignedTo);
+              if (prefs.exp_assignedTo) await AsyncStorage.setItem('exp_assignedTo', prefs.exp_assignedTo);
+            }
+          } catch { /* ignore */ }
+          Alert.alert('Restored', `${data.tasks_restored} tasks, ${data.expenses_restored} expenses, ${data.groups_restored || 0} groups restored.`);
+          setRestorePassword(''); setSelectedRestore(null); setImportedBlob(null);
+        } catch { Alert.alert('Error', 'Restore failed'); }
+        finally { setRestoring(false); }
+      }},
+    ]);
+  };
 
   if (loading) return <SafeAreaView style={st.safe}><View style={st.center}><ActivityIndicator size="large" color={C.primary} /></View></SafeAreaView>;
 
@@ -159,125 +216,117 @@ export default function BackupScreen() {
         <Text style={st.headerTitle}>Backup & Restore</Text>
         <View style={{ width: 38 }} />
       </View>
-      <ScrollView contentContainerStyle={st.scroll}>
-        {/* Google Drive */}
-        <View style={st.section}>
-          <View style={st.sectionHeader}><Ionicons name="logo-google" size={20} color={C.text} /><Text style={st.sectionTitle}>Google Drive</Text></View>
-          {driveConnected ? (
-            <View style={st.driveRow}><Ionicons name="checkmark-circle" size={18} color={C.accent} /><Text style={st.driveText}>Connected</Text></View>
-          ) : (
-            <TouchableOpacity testID="connect-drive-btn" style={st.driveBtn} onPress={connectDrive}>
-              <Ionicons name="logo-google" size={18} color={C.text} />
-              <Text style={st.driveBtnText}>Connect Google Account</Text>
-            </TouchableOpacity>
-          )}
-          <Text style={st.hint}>Backups will auto-upload to your Google Drive when connected</Text>
-        </View>
+      <KeyboardAvoidingView style={st.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView contentContainerStyle={st.scroll} keyboardShouldPersistTaps="handled">
 
-        {/* Encryption Password */}
-        <View style={st.section}>
-          <Text style={st.sectionTitle}>Encryption Password</Text>
-          {hasPassword && !showSetPassword ? (
-            <View>
-              <View style={st.pwSetRow}><Ionicons name="lock-closed" size={16} color={C.accent} /><Text style={st.pwSetText}>Password is set</Text></View>
-              <TouchableOpacity onPress={() => setShowSetPassword(true)}><Text style={st.changeLink}>Change password</Text></TouchableOpacity>
-            </View>
-          ) : (
-            <View>
-              <Text style={st.hint}>Set a password to encrypt all backups. Same password for manual and auto backup.</Text>
-              <View style={st.pwRow}>
-                <Ionicons name="lock-closed-outline" size={16} color={C.muted} />
-                <TextInput testID="pw1-input" style={st.pwInput} placeholder="Enter password" placeholderTextColor={C.muted} value={pw1} onChangeText={setPw1} secureTextEntry={!showPw1} />
-                <TouchableOpacity onPress={() => setShowPw1(!showPw1)}><Ionicons name={showPw1 ? 'eye-off' : 'eye'} size={18} color={C.muted} /></TouchableOpacity>
-              </View>
-              <View style={st.pwRow}>
-                <Ionicons name="lock-closed-outline" size={16} color={C.muted} />
-                <TextInput testID="pw2-input" style={st.pwInput} placeholder="Confirm password" placeholderTextColor={C.muted} value={pw2} onChangeText={setPw2} secureTextEntry={!showPw2} />
-                <TouchableOpacity onPress={() => setShowPw2(!showPw2)}><Ionicons name={showPw2 ? 'eye-off' : 'eye'} size={18} color={C.muted} /></TouchableOpacity>
-              </View>
-              <TouchableOpacity testID="save-pw-btn" style={st.saveBtn} onPress={savePassword}><Text style={st.saveBtnText}>Save Password</Text></TouchableOpacity>
-            </View>
-          )}
-        </View>
-
-        {/* Manual Backup */}
-        <View style={st.section}>
-          <Text style={st.sectionTitle}>Back Up Now</Text>
-          <Text style={st.hint}>Encrypted backup of all tasks, expenses, invitations & settings</Text>
-          <TouchableOpacity testID="create-backup-btn" style={[st.actionBtn, (backing || !hasPassword) && st.btnOff]} onPress={createBackup} disabled={backing}>
-            {backing ? <ActivityIndicator color="#FFF" size="small" /> : <><Ionicons name="cloud-upload-outline" size={18} color="#FFF" /><Text style={st.actionBtnText}>Back Up</Text></>}
-          </TouchableOpacity>
-          {!hasPassword && <Text style={st.warnText}>Set encryption password first</Text>}
-        </View>
-
-        {/* Schedule */}
-        <View style={st.section}>
-          <View style={st.schedRow}>
-            <Text style={st.sectionTitle}>Daily Auto Backup</Text>
-            <Switch testID="schedule-toggle" value={schedEnabled} onValueChange={setSchedEnabled} trackColor={{ false: '#DDD', true: C.primary }} thumbColor="#FFF" />
+          {/* Storage Info */}
+          <View style={st.infoBox}>
+            <Ionicons name="folder-outline" size={18} color={C.text} />
+            <Text style={st.infoText}>Backups saved to app storage. Use Download to save a copy to your Downloads folder.</Text>
           </View>
-          {schedEnabled && (
-            <>
-              <Text style={st.subLabel}>Backup at</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.hourRow}>
-                {HOURS.map(h => (
-                  <TouchableOpacity key={h} testID={`hour-${h}`} style={[st.hourChip, schedHour === h && st.hourChipOn]} onPress={() => setSchedHour(h)}>
-                    <Text style={[st.hourText, schedHour === h && st.hourTextOn]}>{fmtHour(h)}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-              <TouchableOpacity testID="save-schedule-btn" style={st.saveBtn} onPress={saveSchedule}><Text style={st.saveBtnText}>Save Schedule</Text></TouchableOpacity>
-              {schedule.last_auto_backup && <Text style={st.lastBackup}>Last auto backup: {fmtDate(schedule.last_auto_backup)}</Text>}
-            </>
-          )}
-        </View>
 
-        {/* Backup History & Restore */}
-        <View style={st.section}>
-          <Text style={st.sectionTitle}>Backup History</Text>
-          {backups.length === 0 ? <Text style={st.hint}>No backups yet</Text> : backups.map(b => (
-            <TouchableOpacity key={b.backup_id} testID={`backup-${b.backup_id}`} style={[st.bkpRow, selectedRestore === b.backup_id && st.bkpRowSel]} onPress={() => setSelectedRestore(selectedRestore === b.backup_id ? null : b.backup_id)}>
-              <View style={st.bkpInfo}>
-                <Text style={st.bkpDate}>{fmtDate(b.created_at)}</Text>
-                <Text style={st.bkpMeta}>{b.task_count} tasks · {b.expense_count} expenses · {b.size_kb}KB</Text>
+          {/* Encryption Password */}
+          <View style={st.section}>
+            <Text style={st.sectionTitle}>Encryption Password</Text>
+            {hasPassword && !showSetPassword ? (
+              <View>
+                <View style={st.pwSetRow}><Ionicons name="lock-closed" size={16} color={C.accent} /><Text style={st.pwSetText}>Password is set</Text></View>
+                <TouchableOpacity testID="change-pw-btn" onPress={() => setShowSetPassword(true)}><Text style={st.changeLink}>Change password</Text></TouchableOpacity>
               </View>
-              {b.uploaded_to_drive && <Ionicons name="cloud-done-outline" size={18} color={C.accent} />}
-              <Ionicons name={selectedRestore === b.backup_id ? 'radio-button-on' : 'radio-button-off'} size={20} color={selectedRestore === b.backup_id ? C.primary : C.muted} />
+            ) : (
+              <View>
+                <Text style={st.hint}>Set a password to encrypt backups (AES-256).</Text>
+                <View style={st.pwRow}>
+                  <Ionicons name="lock-closed-outline" size={16} color={C.muted} />
+                  <TextInput testID="pw1-input" style={st.pwInput} placeholder="Enter password" placeholderTextColor={C.muted} value={pw1} onChangeText={setPw1} secureTextEntry={!showPw1} />
+                  <TouchableOpacity onPress={() => setShowPw1(!showPw1)}><Ionicons name={showPw1 ? 'eye-off' : 'eye'} size={18} color={C.muted} /></TouchableOpacity>
+                </View>
+                <View style={st.pwRow}>
+                  <Ionicons name="lock-closed-outline" size={16} color={C.muted} />
+                  <TextInput testID="pw2-input" style={st.pwInput} placeholder="Confirm password" placeholderTextColor={C.muted} value={pw2} onChangeText={setPw2} secureTextEntry={!showPw2} />
+                  <TouchableOpacity onPress={() => setShowPw2(!showPw2)}><Ionicons name={showPw2 ? 'eye-off' : 'eye'} size={18} color={C.muted} /></TouchableOpacity>
+                </View>
+                <TouchableOpacity testID="save-pw-btn" style={st.saveBtn} onPress={savePassword}><Text style={st.saveBtnText}>Save Password</Text></TouchableOpacity>
+              </View>
+            )}
+          </View>
+
+          {/* Manual Backup */}
+          <View style={st.section}>
+            <Text style={st.sectionTitle}>Back Up Now</Text>
+            <Text style={st.hint}>Encrypted backup of tasks, expenses, groups, invitations & settings.</Text>
+            <TouchableOpacity testID="create-backup-btn" style={[st.actionBtn, (backing || !hasPassword) && st.btnOff]} onPress={createBackup} disabled={backing || !hasPassword}>
+              {backing ? <ActivityIndicator color="#FFF" size="small" /> : <><Ionicons name="save-outline" size={18} color="#FFF" /><Text style={st.actionBtnText}>Back Up</Text></>}
             </TouchableOpacity>
-          ))}
-          {selectedRestore && (
-            <View style={st.restoreBox}>
-              <Text style={st.subLabel}>Enter backup password to restore</Text>
-              <View style={st.pwRow}>
-                <Ionicons name="lock-open-outline" size={16} color={C.muted} />
-                <TextInput testID="restore-password" style={st.pwInput} placeholder="Backup password" placeholderTextColor={C.muted} value={restorePassword} onChangeText={setRestorePassword} secureTextEntry={!showRestorePw} />
-                <TouchableOpacity onPress={() => setShowRestorePw(!showRestorePw)}><Ionicons name={showRestorePw ? 'eye-off' : 'eye'} size={18} color={C.muted} /></TouchableOpacity>
-              </View>
-              <TouchableOpacity testID="restore-btn" style={[st.restoreBtn, restoring && st.btnOff]} onPress={restoreBackup} disabled={restoring}>
-                {restoring ? <ActivityIndicator color="#FFF" size="small" /> : <><Ionicons name="refresh-outline" size={18} color="#FFF" /><Text style={st.restoreBtnText}>Restore</Text></>}
+            {!hasPassword && <Text style={st.warnText}>Set encryption password first</Text>}
+          </View>
+
+          {/* Backup History & Restore */}
+          <View style={st.section}>
+            <View style={st.rowBetween}>
+              <Text style={st.sectionTitle}>Local Backups ({backups.length})</Text>
+              <TouchableOpacity testID="browse-device-btn" onPress={pickFromDevice} style={st.browseBtn}>
+                <Ionicons name="folder-open-outline" size={14} color={C.text} /><Text style={st.browseText}>Browse device…</Text>
               </TouchableOpacity>
             </View>
-          )}
-        </View>
-        <Text style={st.footerNote}>Encrypted with AES-256. Remember your password — it cannot be recovered.</Text>
-      </ScrollView>
+            {importedBlob && (
+              <View style={st.importedBox}>
+                <Ionicons name="document-attach-outline" size={16} color={C.text} />
+                <Text style={st.importedText} numberOfLines={1}>{importedBlob.name}</Text>
+                <TouchableOpacity onPress={() => setImportedBlob(null)}><Ionicons name="close-circle" size={18} color={C.muted} /></TouchableOpacity>
+              </View>
+            )}
+            {backups.length === 0 && !importedBlob ? <Text style={st.hint}>No backups yet. Tap &quot;Back Up&quot; to create one.</Text> : backups.map(b => (
+              <View key={b.name} style={[st.bkpRow, selectedRestore?.name === b.name && st.bkpRowSel]}>
+                <TouchableOpacity testID={`backup-${b.name}`} style={st.bkpLeft} onPress={() => { setSelectedRestore(selectedRestore?.name === b.name ? null : b); setImportedBlob(null); }}>
+                  <Ionicons name={selectedRestore?.name === b.name ? 'radio-button-on' : 'radio-button-off'} size={18} color={selectedRestore?.name === b.name ? C.primary : C.muted} />
+                  <View style={st.bkpInfo}>
+                    <Text style={st.bkpDate}>{b.name}</Text>
+                    <Text style={st.bkpMeta}>{fmtDate(b.modTime)} · {fmtSize(b.size)}</Text>
+                  </View>
+                </TouchableOpacity>
+                <TouchableOpacity testID={`download-${b.name}`} onPress={() => downloadBackup(b)} style={st.iconBtn}><Ionicons name="download-outline" size={18} color={C.text} /></TouchableOpacity>
+                <TouchableOpacity testID={`delete-${b.name}`} onPress={() => deleteBackup(b)} style={st.iconBtn}><Ionicons name="trash-outline" size={18} color={C.error} /></TouchableOpacity>
+              </View>
+            ))}
+            {(selectedRestore || importedBlob) && (
+              <View style={st.restoreBox}>
+                <Text style={st.subLabel}>Password to decrypt</Text>
+                <View style={st.pwRow}>
+                  <Ionicons name="lock-open-outline" size={16} color={C.muted} />
+                  <TextInput testID="restore-password" style={st.pwInput} placeholder="Backup password" placeholderTextColor={C.muted} value={restorePassword} onChangeText={setRestorePassword} secureTextEntry={!showRestorePw} />
+                  <TouchableOpacity onPress={() => setShowRestorePw(!showRestorePw)}><Ionicons name={showRestorePw ? 'eye-off' : 'eye'} size={18} color={C.muted} /></TouchableOpacity>
+                </View>
+                <TouchableOpacity testID="restore-btn" style={[st.restoreBtn, restoring && st.btnOff]} onPress={restoreBackup} disabled={restoring}>
+                  {restoring ? <ActivityIndicator color="#FFF" size="small" /> : <><Ionicons name="refresh-outline" size={18} color="#FFF" /><Text style={st.restoreBtnText}>Restore</Text></>}
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+
+          <Text style={st.footerNote}>Encrypted with AES-256. Remember your password — it cannot be recovered.</Text>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 const st = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: C.bg }, center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  safe: { flex: 1, backgroundColor: C.bg }, flex: { flex: 1 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.border },
   backBtn: { padding: 8 }, headerTitle: { fontSize: 18, fontWeight: '700', color: C.text },
   scroll: { padding: 20, paddingBottom: 40 },
+  infoBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 12, backgroundColor: '#F0EEFF', borderRadius: 10, marginBottom: 14 },
+  infoText: { fontSize: 12, color: C.text, fontWeight: '500', flex: 1, lineHeight: 17 },
   section: { backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: C.border },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-  sectionTitle: { fontSize: 15, fontWeight: '700', color: C.text },
+  sectionTitle: { fontSize: 15, fontWeight: '700', color: C.text, marginBottom: 8 },
   hint: { fontSize: 12, color: C.muted, marginBottom: 10 },
-  driveRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
-  driveText: { fontSize: 13, fontWeight: '600', color: C.text },
-  driveBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#F0F0F0', borderRadius: 10, paddingVertical: 12, marginBottom: 8 },
-  driveBtnText: { fontSize: 14, fontWeight: '600', color: C.text },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  browseBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#F0F0F0' },
+  browseText: { fontSize: 11, fontWeight: '700', color: C.text },
+  importedBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, backgroundColor: '#E8FFF0', borderRadius: 8, marginBottom: 8 },
+  importedText: { flex: 1, fontSize: 12, fontWeight: '600', color: C.text },
   pwSetRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
   pwSetText: { fontSize: 13, fontWeight: '600', color: C.text },
   changeLink: { fontSize: 12, fontWeight: '600', color: C.primary },
@@ -289,18 +338,14 @@ const st = StyleSheet.create({
   actionBtnText: { fontSize: 14, fontWeight: '700', color: '#FFF' },
   btnOff: { opacity: 0.5 },
   warnText: { fontSize: 11, color: C.error, marginTop: 6, textAlign: 'center' },
-  schedRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   subLabel: { fontSize: 12, fontWeight: '600', color: C.muted, marginBottom: 8 },
-  hourRow: { gap: 8, marginBottom: 12 },
-  hourChip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 16, backgroundColor: '#F0F0F0' },
-  hourChipOn: { backgroundColor: C.primary },
-  hourText: { fontSize: 12, fontWeight: '600', color: C.muted },
-  hourTextOn: { color: C.text },
-  lastBackup: { fontSize: 11, color: C.muted, marginTop: 8 },
-  bkpRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
+  bkpRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: C.border },
   bkpRowSel: { backgroundColor: '#F0EEFF', marginHorizontal: -8, paddingHorizontal: 8, borderRadius: 8 },
-  bkpInfo: { flex: 1 }, bkpDate: { fontSize: 13, fontWeight: '600', color: C.text },
+  bkpLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  bkpInfo: { flex: 1 },
+  bkpDate: { fontSize: 13, fontWeight: '600', color: C.text },
   bkpMeta: { fontSize: 11, color: C.muted, marginTop: 1 },
+  iconBtn: { padding: 8 },
   restoreBox: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: C.border },
   restoreBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: C.error, borderRadius: 10, paddingVertical: 12 },
   restoreBtnText: { fontSize: 14, fontWeight: '700', color: '#FFF' },

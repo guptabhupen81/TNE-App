@@ -28,11 +28,11 @@ print('User ID: ' + userId);
 ## Step 2: Test Backend API
 ```bash
 # Test auth endpoint
-curl -X GET "https://assist-manage-app.preview.emergentagent.com/api/auth/me" \
+curl -X GET "https://daily-assist-29.preview.emergentagent.com/api/auth/me" \
   -H "Authorization: Bearer YOUR_SESSION_TOKEN"
 
 # Test task creation
-curl -X POST "https://assist-manage-app.preview.emergentagent.com/api/tasks" \
+curl -X POST "https://daily-assist-29.preview.emergentagent.com/api/tasks" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_SESSION_TOKEN" \
   -d '{"text": "Test Task", "assigned_to": "self"}'
@@ -50,7 +50,7 @@ await page.context.add_cookies([{
     "secure": True,
     "sameSite": "None"
 }])
-await page.goto("https://assist-manage-app.preview.emergentagent.com")
+await page.goto("https://daily-assist-29.preview.emergentagent.com")
 ```
 
 ## Auth Flow for Mobile

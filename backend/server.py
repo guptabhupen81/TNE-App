@@ -1,5 +1,4 @@
 from fastapi import FastAPI, APIRouter, HTTPException, Request
-from fastapi.responses import RedirectResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -58,6 +57,31 @@ async def get_current_user(request: Request):
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     return user
+
+
+async def get_user_groups(user_id: str, active_only: bool = True, accepted_only: bool = True):
+    """Return groups the user belongs to (as owner or accepted member)."""
+    query: dict = {
+        "$or": [
+            {"owner_id": user_id},
+            {"members.user_id": user_id},
+        ]
+    }
+    if active_only:
+        query["status"] = "active"
+    groups = await db.groups.find(query, {"_id": 0}).to_list(500)
+    result = []
+    for g in groups:
+        if g["owner_id"] == user_id:
+            result.append(g)
+            continue
+        if accepted_only:
+            for m in g.get("members", []):
+                if m.get("user_id") == user_id and m.get("accepted"):
+                    result.append(g); break
+        else:
+            result.append(g)
+    return result
 
 
 async def get_connections(user_id: str):
@@ -288,30 +312,40 @@ async def get_tasks(request: Request, status: str = "pending", sort: str = "asc"
     connections = await get_connections(user_id)
     task_conn_ids = [c["user_id"] for c in connections if c["scope"] in ("task", "both")]
 
-    query_filter: dict = {
-        "$or": [
-            {"created_by": user_id},
-            {"assigned_to": user_id},
-            {"assigned_to": "common", "created_by": {"$in": task_conn_ids}},
-        ]
-    }
+    # Active groups user belongs to that include tasks scope
+    all_groups = await get_user_groups(user_id, active_only=True, accepted_only=True)
+    task_groups = [g for g in all_groups if g.get("scope") in ("tasks", "both")]
+    task_group_assigns = [f"group:{g['group_id']}" for g in task_groups]
+
+    or_clauses: list = [
+        {"created_by": user_id},
+        {"assigned_to": user_id},
+        {"assigned_to": "common", "created_by": {"$in": task_conn_ids}},
+    ]
+    if task_group_assigns:
+        or_clauses.append({"assigned_to": {"$in": task_group_assigns}})
+    query_filter: dict = {"$or": or_clauses}
 
     # Apply assignment filter
     if filter == "self":
-        query_filter["assigned_to"] = "self"
+        query_filter = {"$and": [query_filter, {"assigned_to": "self", "created_by": user_id}]}
     elif filter == "common":
-        query_filter["assigned_to"] = "common"
+        query_filter = {"$and": [query_filter, {"assigned_to": "common"}]}
+    elif filter and filter.startswith("group:"):
+        query_filter = {"$and": [query_filter, {"assigned_to": filter}]}
     elif filter and filter not in ("", "all"):
-        query_filter["$or"] = [
-            {"assigned_to": filter, "created_by": user_id},
-            {"assigned_to": user_id, "created_by": filter},
-            {"assigned_to": filter, "created_by": {"$in": task_conn_ids}},
-        ]
+        query_filter = {
+            "$or": [
+                {"assigned_to": filter, "created_by": user_id},
+                {"assigned_to": user_id, "created_by": filter},
+                {"assigned_to": filter, "created_by": {"$in": task_conn_ids}},
+            ]
+        }
 
     if search:
-        query_filter["text"] = {"$regex": search, "$options": "i"}
+        query_filter = {"$and": [query_filter, {"text": {"$regex": search, "$options": "i"}}]}
     else:
-        query_filter["status"] = status
+        query_filter = {"$and": [query_filter, {"status": status}]}
 
     sort_dir = 1 if sort == "asc" else -1
     tasks = await db.tasks.find(query_filter, {"_id": 0}).sort("created_at", sort_dir).to_list(500)
@@ -325,7 +359,19 @@ async def create_task(req: CreateTaskRequest, request: Request):
     assigned_to = req.assigned_to
     assigned_to_name = user_name
 
-    if assigned_to not in ("self", "common"):
+    if assigned_to.startswith("group:"):
+        group_id = assigned_to.split(":", 1)[1]
+        grp = await db.groups.find_one({"group_id": group_id, "status": "active"}, {"_id": 0})
+        if not grp or grp.get("scope") not in ("tasks", "both"):
+            raise HTTPException(status_code=400, detail="Invalid or inactive group")
+        # Must be owner or accepted member
+        is_member = grp["owner_id"] == user["user_id"] or any(
+            m.get("user_id") == user["user_id"] and m.get("accepted") for m in grp.get("members", [])
+        )
+        if not is_member:
+            raise HTTPException(status_code=403, detail="Not a member of this group")
+        assigned_to_name = grp.get("name", "Group")
+    elif assigned_to not in ("self", "common"):
         a_user = await db.users.find_one({"user_id": assigned_to}, {"_id": 0})
         if a_user:
             assigned_to_name = a_user.get("short_name") or a_user.get("name", "")
@@ -374,43 +420,42 @@ async def get_expenses(request: Request, status: str = "pending", sort: str = "d
     connections = await get_connections(user_id)
     exp_conn_ids = [c["user_id"] for c in connections if c["scope"] in ("expense", "both")]
 
-    query_filter: dict = {
-        "$or": [
-            {"created_by": user_id},
-            {"assigned_to": user_id},
-        ]
-    }
+    # Active groups with expenses scope
+    all_groups = await get_user_groups(user_id, active_only=True, accepted_only=True)
+    exp_groups = [g for g in all_groups if g.get("scope") in ("expenses", "both")]
+    exp_group_assigns = [f"group:{g['group_id']}" for g in exp_groups]
+
+    or_clauses: list = [
+        {"created_by": user_id},
+        {"assigned_to": user_id},
+    ]
+    if exp_group_assigns:
+        or_clauses.append({"assigned_to": {"$in": exp_group_assigns}})
+    query_filter: dict = {"$or": or_clauses}
 
     # Apply assignment filter
     if filter == "self":
-        query_filter["assigned_to"] = "self"
+        query_filter = {"$and": [query_filter, {"assigned_to": "self", "created_by": user_id}]}
+    elif filter and filter.startswith("group:"):
+        query_filter = {"$and": [query_filter, {"assigned_to": filter}]}
     elif filter and filter not in ("", "all"):
-        query_filter["$or"] = [
-            {"assigned_to": filter, "created_by": user_id},
-            {"assigned_to": user_id, "created_by": filter},
-        ]
-
-    if search:
-        query_filter["$or"] = [
-            *query_filter["$or"],
-            {"purpose": {"$regex": search, "$options": "i"}},
-        ]
-        # Rebuild for search: match text in tasks belonging to user
         query_filter = {
-            "$and": [
-                {"$or": [
-                    {"created_by": user_id},
-                    {"assigned_to": user_id},
-                    {"created_by": {"$in": exp_conn_ids}} if exp_conn_ids else {"created_by": user_id},
-                ]},
-                {"$or": [
-                    {"purpose": {"$regex": search, "$options": "i"}},
-                    {"amount_str": {"$regex": search, "$options": "i"}},
-                ]}
+            "$or": [
+                {"assigned_to": filter, "created_by": user_id},
+                {"assigned_to": user_id, "created_by": filter},
             ]
         }
+
+    if search:
+        query_filter = {"$and": [
+            query_filter,
+            {"$or": [
+                {"purpose": {"$regex": search, "$options": "i"}},
+                {"amount_str": {"$regex": search, "$options": "i"}},
+            ]}
+        ]}
     else:
-        query_filter["status"] = status
+        query_filter = {"$and": [query_filter, {"status": status}]}
 
     sort_dir = 1 if sort == "asc" else -1
     expenses = await db.expenses.find(query_filter, {"_id": 0}).sort("created_at", sort_dir).to_list(500)
@@ -432,7 +477,18 @@ async def create_expense(req: CreateExpenseRequest, request: Request):
 
     assigned_to = req.assigned_to
     assigned_to_name = user_name
-    if assigned_to not in ("self",):
+    if assigned_to.startswith("group:"):
+        group_id = assigned_to.split(":", 1)[1]
+        grp = await db.groups.find_one({"group_id": group_id, "status": "active"}, {"_id": 0})
+        if not grp or grp.get("scope") not in ("expenses", "both"):
+            raise HTTPException(status_code=400, detail="Invalid or inactive group")
+        is_member = grp["owner_id"] == user["user_id"] or any(
+            m.get("user_id") == user["user_id"] and m.get("accepted") for m in grp.get("members", [])
+        )
+        if not is_member:
+            raise HTTPException(status_code=403, detail="Not a member of this group")
+        assigned_to_name = grp.get("name", "Group")
+    elif assigned_to not in ("self",):
         a_user = await db.users.find_one({"user_id": assigned_to}, {"_id": 0})
         if a_user:
             assigned_to_name = a_user.get("short_name") or a_user.get("name", "")
@@ -615,18 +671,10 @@ class CreateBackupRequest(BaseModel):
 
 class RestoreBackupRequest(BaseModel):
     password: str
-    backup_id: str
-
-class SetScheduleRequest(BaseModel):
-    enabled: bool
-    password: Optional[str] = None
-    hour: int = 2  # 0-23
-
-class SetBackupPasswordRequest(BaseModel):
-    password: str
+    blob: str
 
 
-# ─── Backup Routes ────────────────────────────────────────────────────────────
+# ─── Backup Routes (Local file) ───────────────────────────────────────────────
 @api_router.post("/backup/create")
 async def create_backup(req: CreateBackupRequest, request: Request):
     user = await get_current_user(request)
@@ -634,7 +682,6 @@ async def create_backup(req: CreateBackupRequest, request: Request):
     if len(req.password) < 4:
         raise HTTPException(status_code=400, detail="Password must be at least 4 characters")
 
-    # Collect all user data
     tasks = await db.tasks.find(
         {"$or": [{"created_by": uid}, {"assigned_to": uid}]}, {"_id": 0}
     ).to_list(10000)
@@ -645,8 +692,11 @@ async def create_backup(req: CreateBackupRequest, request: Request):
     invitations_recv = await db.invitations.find(
         {"$or": [{"to_email": user["email"]}, {"to_user_id": uid}]}, {"_id": 0}
     ).to_list(1000)
+    groups_owned = await db.groups.find({"owner_id": uid}, {"_id": 0}).to_list(1000)
+    groups_member = await db.groups.find(
+        {"owner_id": {"$ne": uid}, "members.user_id": uid}, {"_id": 0}
+    ).to_list(1000)
 
-    # Include user preferences in backup
     prefs_doc = await db.user_preferences.find_one({"user_id": uid}, {"_id": 0})
     user_prefs = prefs_doc.get("prefs", {}) if prefs_doc else {}
 
@@ -659,46 +709,22 @@ async def create_backup(req: CreateBackupRequest, request: Request):
         "expenses": [serialize_doc(e) for e in expenses],
         "invitations_sent": [serialize_doc(i) for i in invitations_sent],
         "invitations_received": [serialize_doc(i) for i in invitations_recv],
+        "groups_owned": [serialize_doc(g) for g in groups_owned],
+        "groups_member": [serialize_doc(g) for g in groups_member],
         "preferences": user_prefs,
     }
 
     encrypted = encrypt_backup(backup_data, req.password)
-    backup_id = f"bkp_{uuid.uuid4().hex[:12]}"
     size_kb = round(len(encrypted) / 1024, 1)
 
-    await db.backups.insert_one({
-        "backup_id": backup_id,
-        "user_id": uid,
-        "data": encrypted,
+    logger.info(f"Backup created for {uid}: ({size_kb}KB)")
+    return {
+        "blob": encrypted,
         "size_kb": size_kb,
         "task_count": len(tasks),
         "expense_count": len(expenses),
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "uploaded_to_drive": False,
-    })
-
-    # Keep only last 10 backups per user
-    all_bkps = await db.backups.find({"user_id": uid}, {"_id": 0, "backup_id": 1}).sort("created_at", -1).to_list(100)
-    if len(all_bkps) > 10:
-        old_ids = [b["backup_id"] for b in all_bkps[10:]]
-        await db.backups.delete_many({"backup_id": {"$in": old_ids}})
-
-    logger.info(f"Backup created for {uid}: {backup_id} ({size_kb}KB)")
-    return {
-        "backup_id": backup_id, "size_kb": size_kb,
-        "task_count": len(tasks), "expense_count": len(expenses),
-        "created_at": datetime.now(timezone.utc).isoformat(),
     }
-
-
-@api_router.get("/backup/list")
-async def list_backups(request: Request):
-    user = await get_current_user(request)
-    backups = await db.backups.find(
-        {"user_id": user["user_id"]},
-        {"_id": 0, "data": 0}
-    ).sort("created_at", -1).to_list(10)
-    return [serialize_doc(b) for b in backups]
 
 
 @api_router.post("/backup/restore")
@@ -706,163 +732,279 @@ async def restore_backup(req: RestoreBackupRequest, request: Request):
     user = await get_current_user(request)
     uid = user["user_id"]
 
-    bkp = await db.backups.find_one({"backup_id": req.backup_id, "user_id": uid})
-    if not bkp:
-        raise HTTPException(status_code=404, detail="Backup not found")
+    data = decrypt_backup(req.blob, req.password)
 
-    data = decrypt_backup(bkp["data"], req.password)
-
-    # Clear existing user data
     await db.tasks.delete_many({"$or": [{"created_by": uid}, {"assigned_to": uid}]})
     await db.expenses.delete_many({"$or": [{"created_by": uid}, {"assigned_to": uid}]})
 
-    # Restore tasks & expenses
     if data.get("tasks"):
         await db.tasks.insert_many([{**t, "_restored": True} for t in data["tasks"]])
     if data.get("expenses"):
         await db.expenses.insert_many([{**e, "_restored": True} for e in data["expenses"]])
 
-    # Restore preferences
+    # Restore owned groups
+    if data.get("groups_owned"):
+        for g in data["groups_owned"]:
+            g2 = dict(g); g2["_restored"] = True
+            await db.groups.update_one({"group_id": g["group_id"]}, {"$set": g2}, upsert=True)
+
     if data.get("preferences"):
         await db.user_preferences.update_one(
             {"user_id": uid}, {"$set": {"user_id": uid, "prefs": data["preferences"]}}, upsert=True
         )
 
-    logger.info(f"Backup restored for {uid}: {req.backup_id}")
+    logger.info(f"Backup restored for {uid}")
     return {
         "message": "Backup restored successfully",
         "tasks_restored": len(data.get("tasks", [])),
         "expenses_restored": len(data.get("expenses", [])),
+        "groups_restored": len(data.get("groups_owned", [])),
         "preferences_restored": bool(data.get("preferences")),
     }
 
 
-@api_router.get("/backup/schedule")
-async def get_schedule(request: Request):
-    user = await get_current_user(request)
-    sched = await db.backup_schedules.find_one({"user_id": user["user_id"]}, {"_id": 0})
-    if not sched:
-        return {"enabled": False, "hour": 2, "has_password": False, "last_auto_backup": None}
+# ─── Groups Models ────────────────────────────────────────────────────────────
+class CreateGroupRequest(BaseModel):
+    name: str
+    access_type: str  # 'full' | 'view'
+    scope: str  # 'tasks' | 'expenses' | 'both'
+    member_user_ids: List[str] = []
+
+class GroupMemberRequest(BaseModel):
+    user_id: str
+
+class GroupUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    access_type: Optional[str] = None
+    scope: Optional[str] = None
+
+
+# ─── Groups Routes ────────────────────────────────────────────────────────────
+def _valid_access(v: str) -> bool:
+    return v in ("full", "view")
+
+def _valid_scope(v: str) -> bool:
+    return v in ("tasks", "expenses", "both")
+
+
+async def _build_member(user_id: str) -> Optional[dict]:
+    u = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not u:
+        return None
     return {
-        "enabled": sched.get("enabled", False),
-        "hour": sched.get("hour", 2),
-        "has_password": bool(sched.get("password")),
-        "last_auto_backup": sched.get("last_auto_backup"),
+        "user_id": user_id,
+        "email": u.get("email", ""),
+        "name": u.get("short_name") or u.get("name", ""),
+        "accepted": False,
+        "joined_at": None,
+        "invited_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
-@api_router.put("/backup/schedule")
-async def set_schedule(req: SetScheduleRequest, request: Request):
+@api_router.post("/groups")
+async def create_group(req: CreateGroupRequest, request: Request):
     user = await get_current_user(request)
-    update: dict = {"user_id": user["user_id"], "enabled": req.enabled, "hour": req.hour}
-    if req.password:
-        update["password"] = req.password
-    await db.backup_schedules.update_one(
-        {"user_id": user["user_id"]}, {"$set": update}, upsert=True
-    )
-    return {"enabled": req.enabled, "hour": req.hour}
+    name = req.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Group name required")
+    if not _valid_access(req.access_type):
+        raise HTTPException(status_code=400, detail="Invalid access_type")
+    if not _valid_scope(req.scope):
+        raise HTTPException(status_code=400, detail="Invalid scope")
+
+    # Only allow inviting accepted connections (invitees)
+    conn_ids = {c["user_id"] for c in await get_connections(user["user_id"])}
+    members = []
+    for uid in req.member_user_ids:
+        if uid == user["user_id"]:
+            continue
+        if uid not in conn_ids:
+            continue
+        m = await _build_member(uid)
+        if m:
+            members.append(m)
+
+    group = {
+        "group_id": f"grp_{uuid.uuid4().hex[:12]}",
+        "name": name,
+        "owner_id": user["user_id"],
+        "owner_name": user.get("short_name") or user.get("name", ""),
+        "access_type": req.access_type,
+        "scope": req.scope,
+        "members": members,
+        "status": "active",  # 'active' | 'inactive'
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.groups.insert_one(group)
+    return serialize_doc(await db.groups.find_one({"group_id": group["group_id"]}, {"_id": 0}))
 
 
-@api_router.post("/backup/auto")
-async def trigger_auto_backup(request: Request):
-    """Called by frontend when app opens to check if auto-backup is due."""
+@api_router.get("/groups")
+async def list_groups(request: Request):
+    """Return groups organized by role and status."""
     user = await get_current_user(request)
     uid = user["user_id"]
-    sched = await db.backup_schedules.find_one({"user_id": uid}, {"_id": 0})
-    if not sched or not sched.get("enabled") or not sched.get("password"):
-        return {"backed_up": False, "reason": "not_scheduled"}
+    owned = await db.groups.find({"owner_id": uid}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    member_docs = await db.groups.find(
+        {"owner_id": {"$ne": uid}, "members.user_id": uid}, {"_id": 0}
+    ).sort("created_at", -1).to_list(500)
 
-    last = sched.get("last_auto_backup")
-    if last:
-        last_dt = datetime.fromisoformat(last) if isinstance(last, str) else last
-        if last_dt.tzinfo is None:
-            last_dt = last_dt.replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) - last_dt < timedelta(hours=20):
-            return {"backed_up": False, "reason": "too_recent"}
+    joined, pending = [], []
+    for g in member_docs:
+        my = next((m for m in g.get("members", []) if m.get("user_id") == uid), None)
+        if my and my.get("accepted"):
+            joined.append(g)
+        elif my:
+            pending.append(g)
 
-    # Create auto backup
-    req_obj = CreateBackupRequest(password=sched["password"])
-    result = await create_backup(req_obj, request)
-    await db.backup_schedules.update_one(
-        {"user_id": uid},
-        {"$set": {"last_auto_backup": datetime.now(timezone.utc).isoformat()}}
+    return {
+        "owned": [serialize_doc(g) for g in owned],
+        "joined": [serialize_doc(g) for g in joined],
+        "pending": [serialize_doc(g) for g in pending],
+    }
+
+
+@api_router.get("/groups/active")
+async def list_active_groups(request: Request):
+    """Compact list for Assignee dropdown & filter."""
+    user = await get_current_user(request)
+    groups = await get_user_groups(user["user_id"], active_only=True, accepted_only=True)
+    return [
+        {
+            "group_id": g["group_id"],
+            "name": g["name"],
+            "scope": g["scope"],
+            "access_type": g["access_type"],
+            "is_owner": g["owner_id"] == user["user_id"],
+        }
+        for g in groups
+    ]
+
+
+@api_router.put("/groups/{group_id}/members/add")
+async def add_group_member(group_id: str, req: GroupMemberRequest, request: Request):
+    user = await get_current_user(request)
+    grp = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+    if grp["owner_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Only owner can add members")
+    if grp.get("status") != "active":
+        raise HTTPException(status_code=400, detail="Group is inactive")
+    existing_ids = {m["user_id"] for m in grp.get("members", [])}
+    if req.user_id in existing_ids or req.user_id == user["user_id"]:
+        raise HTTPException(status_code=400, detail="User already in group")
+    conn_ids = {c["user_id"] for c in await get_connections(user["user_id"])}
+    if req.user_id not in conn_ids:
+        raise HTTPException(status_code=400, detail="Can only add accepted connections")
+    m = await _build_member(req.user_id)
+    if not m:
+        raise HTTPException(status_code=404, detail="User not found")
+    await db.groups.update_one({"group_id": group_id}, {"$push": {"members": m}})
+    return serialize_doc(await db.groups.find_one({"group_id": group_id}, {"_id": 0}))
+
+
+@api_router.put("/groups/{group_id}/members/remove")
+async def remove_group_member(group_id: str, req: GroupMemberRequest, request: Request):
+    user = await get_current_user(request)
+    grp = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+    if grp["owner_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Only owner can remove members")
+    await db.groups.update_one(
+        {"group_id": group_id},
+        {"$pull": {"members": {"user_id": req.user_id}}}
     )
-    return {"backed_up": True, "backup": result}
+    return serialize_doc(await db.groups.find_one({"group_id": group_id}, {"_id": 0}))
 
 
-# ─── Google Drive Routes (ready for OAuth credentials) ───────────────────────
-GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
-GOOGLE_CLIENT_SECRET = os.environ.get('GOOGLE_CLIENT_SECRET', '')
-GOOGLE_DRIVE_REDIRECT_URI = os.environ.get('GOOGLE_DRIVE_REDIRECT_URI', '')
-
-@api_router.get("/drive/status")
-async def drive_status(request: Request):
+@api_router.put("/groups/{group_id}/accept")
+async def accept_group(group_id: str, request: Request):
     user = await get_current_user(request)
-    if not GOOGLE_CLIENT_ID:
-        return {"configured": False, "connected": False, "message": "Google Drive not configured by admin"}
-    creds = await db.drive_credentials.find_one({"user_id": user["user_id"]}, {"_id": 0, "access_token": 0, "refresh_token": 0, "client_secret": 0})
-    return {"configured": True, "connected": bool(creds), "email": creds.get("email") if creds else None}
+    grp = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+    if grp.get("status") != "active":
+        raise HTTPException(status_code=400, detail="Group is inactive")
+    member = next((m for m in grp.get("members", []) if m.get("user_id") == user["user_id"]), None)
+    if not member:
+        raise HTTPException(status_code=403, detail="Not invited to this group")
+    await db.groups.update_one(
+        {"group_id": group_id, "members.user_id": user["user_id"]},
+        {"$set": {
+            "members.$.accepted": True,
+            "members.$.joined_at": datetime.now(timezone.utc).isoformat(),
+        }}
+    )
+    return serialize_doc(await db.groups.find_one({"group_id": group_id}, {"_id": 0}))
 
 
-@api_router.get("/drive/connect")
-async def connect_drive(request: Request):
+@api_router.put("/groups/{group_id}/reject")
+async def reject_group(group_id: str, request: Request):
     user = await get_current_user(request)
-    if not GOOGLE_CLIENT_ID:
-        raise HTTPException(status_code=501, detail="Google Drive not configured")
-    try:
-        from google_auth_oauthlib.flow import Flow
-        flow = Flow.from_client_config(
-            {"web": {
-                "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
-                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                "token_uri": "https://oauth2.googleapis.com/token",
-                "redirect_uris": [GOOGLE_DRIVE_REDIRECT_URI],
-            }},
-            scopes=['https://www.googleapis.com/auth/drive.file'],
-            redirect_uri=GOOGLE_DRIVE_REDIRECT_URI,
-        )
-        url, _ = flow.authorization_url(
-            access_type='offline', include_granted_scopes='true',
-            prompt='consent', state=user["user_id"],
-        )
-        return {"authorization_url": url}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    grp = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+    await db.groups.update_one(
+        {"group_id": group_id},
+        {"$pull": {"members": {"user_id": user["user_id"]}}}
+    )
+    return {"status": "rejected"}
 
 
-@api_router.get("/drive/callback")
-async def drive_callback(code: str, state: str):
-    if not GOOGLE_CLIENT_ID:
-        raise HTTPException(status_code=501, detail="Google Drive not configured")
-    try:
-        from google_auth_oauthlib.flow import Flow
-        flow = Flow.from_client_config(
-            {"web": {
-                "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
-                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                "token_uri": "https://oauth2.googleapis.com/token",
-                "redirect_uris": [GOOGLE_DRIVE_REDIRECT_URI],
-            }},
-            scopes=None, redirect_uri=GOOGLE_DRIVE_REDIRECT_URI,
-        )
-        flow.fetch_token(code=code)
-        creds = flow.credentials
-        await db.drive_credentials.update_one(
-            {"user_id": state},
-            {"$set": {
-                "user_id": state, "access_token": creds.token,
-                "refresh_token": creds.refresh_token, "token_uri": creds.token_uri,
-                "client_id": creds.client_id, "client_secret": creds.client_secret,
-                "scopes": list(creds.scopes or []),
-                "expiry": creds.expiry.isoformat() if creds.expiry else None,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }},
-            upsert=True,
-        )
-        frontend_url = os.environ.get('FRONTEND_URL', '')
-        return RedirectResponse(url=f"{frontend_url}/(tabs)/profile?drive_connected=true")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+@api_router.put("/groups/{group_id}/leave")
+async def leave_group(group_id: str, request: Request):
+    user = await get_current_user(request)
+    grp = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+    if grp["owner_id"] == user["user_id"]:
+        raise HTTPException(status_code=400, detail="Owner cannot leave. Discontinue the group instead.")
+    await db.groups.update_one(
+        {"group_id": group_id},
+        {"$pull": {"members": {"user_id": user["user_id"]}}}
+    )
+    return {"status": "left"}
+
+
+@api_router.put("/groups/{group_id}/discontinue")
+async def discontinue_group(group_id: str, request: Request):
+    user = await get_current_user(request)
+    grp = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+    if grp["owner_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Only owner can discontinue")
+    await db.groups.update_one(
+        {"group_id": group_id},
+        {"$set": {"status": "inactive", "inactive_at": datetime.now(timezone.utc).isoformat()}}
+    )
+    return {"status": "inactive"}
+
+
+@api_router.put("/groups/{group_id}")
+async def update_group(group_id: str, req: GroupUpdateRequest, request: Request):
+    user = await get_current_user(request)
+    grp = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+    if grp["owner_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Only owner can edit")
+    update: dict = {}
+    if req.name is not None and req.name.strip():
+        update["name"] = req.name.strip()
+    if req.access_type is not None:
+        if not _valid_access(req.access_type):
+            raise HTTPException(status_code=400, detail="Invalid access_type")
+        update["access_type"] = req.access_type
+    if req.scope is not None:
+        if not _valid_scope(req.scope):
+            raise HTTPException(status_code=400, detail="Invalid scope")
+        update["scope"] = req.scope
+    if update:
+        await db.groups.update_one({"group_id": group_id}, {"$set": update})
+    return serialize_doc(await db.groups.find_one({"group_id": group_id}, {"_id": 0}))
 
 
 # ─── App Config ───────────────────────────────────────────────────────────────

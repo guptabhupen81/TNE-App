@@ -26,6 +26,7 @@ export default function TabsLayout() {
     >
       <Tabs.Screen name="tasks" options={{ title: 'Tasks', tabBarIcon: ({ color, size }) => <Ionicons name="checkbox-outline" size={size} color={color} />, tabBarTestID: 'tab-tasks' }} />
       <Tabs.Screen name="expenses" options={{ title: 'Expenses', tabBarIcon: ({ color, size }) => <Ionicons name="cash-outline" size={size} color={color} />, tabBarTestID: 'tab-expenses' }} />
+      <Tabs.Screen name="groups" options={{ title: 'Groups', tabBarIcon: ({ color, size }) => <Ionicons name="people-outline" size={size} color={color} />, tabBarTestID: 'tab-groups' }} />
       <Tabs.Screen name="profile" options={{ title: 'Profile', tabBarIcon: ({ color, size }) => <Ionicons name="person-outline" size={size} color={color} />, tabBarTestID: 'tab-profile' }} />
     </Tabs>
   );

@@ -10,13 +10,14 @@ import { useAuth } from '../../context/AuthContext';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
-const AC = { self: '#BDB2FF', common: '#F2C94C', other: '#81F499' };
+const AC = { self: '#BDB2FF', common: '#F2C94C', other: '#81F499', group: '#FFB5E8' };
 const MO = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const fmtD = (d: string) => { const t = new Date(d); return `${String(t.getDate()).padStart(2,'0')}-${MO[t.getMonth()]}`; };
-const gc = (a: string) => a === 'self' ? AC.self : a === 'common' ? AC.common : AC.other;
+const gc = (a: string) => a === 'self' ? AC.self : a === 'common' ? AC.common : a.startsWith('group:') ? AC.group : AC.other;
 
 interface Task { task_id: string; text: string; status: string; created_by: string; created_by_name: string; assigned_to: string; assigned_to_name: string; created_at: string; completed_at: string | null; completed_by_name: string | null; }
 interface Conn { user_id: string; name: string; email: string; scope: string; }
+interface Group { group_id: string; name: string; scope: string; access_type: string; is_owner: boolean; }
 type Tab = 'pending' | 'completed';
 
 export default function TasksScreen() {
@@ -35,6 +36,7 @@ export default function TasksScreen() {
   const [inputText, setInputText] = useState('');
   const [assignedTo, setAssignedTo] = useState('self');
   const [connections, setConnections] = useState<Conn[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
   const [showAssign, setShowAssign] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const fetchRef = useRef<() => void>(() => {});
@@ -57,7 +59,11 @@ export default function TasksScreen() {
   const fetchBoth = useCallback(async () => { await Promise.all([fetchForTab('pending'), fetchForTab('completed')]); }, [fetchForTab]);
 
   const fetchConnections = useCallback(async () => {
-    try { const res = await apiFetch('/connections'); if (res.ok) setConnections((await res.json()).filter((c: Conn) => c.scope === 'task' || c.scope === 'both')); } catch (e) {}
+    try {
+      const [cRes, gRes] = await Promise.all([apiFetch('/connections'), apiFetch('/groups/active')]);
+      if (cRes.ok) setConnections((await cRes.json()).filter((c: Conn) => c.scope === 'task' || c.scope === 'both'));
+      if (gRes.ok) setGroups((await gRes.json()).filter((g: Group) => g.scope === 'tasks' || g.scope === 'both'));
+    } catch { /* ignore */ }
   }, [apiFetch]);
 
   useEffect(() => { fetchRef.current = fetchBoth; }, [fetchBoth]);
@@ -97,12 +103,22 @@ export default function TasksScreen() {
   };
 
   const toggleSelect = (id: string) => setSelectedIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  const getLabel = () => assignedTo === 'self' ? 'Self' : assignedTo === 'common' ? 'Common' : connections.find(c => c.user_id === assignedTo)?.name || 'Self';
+  const getLabel = () => {
+    if (assignedTo === 'self') return 'Self';
+    if (assignedTo === 'common') return 'Common';
+    if (assignedTo.startsWith('group:')) return groups.find(g => `group:${g.group_id}` === assignedTo)?.name || 'Group';
+    return connections.find(c => c.user_id === assignedTo)?.name || 'Self';
+  };
   const toggleFilter = (id: string) => setFilterBy(prev => prev === id ? 'all' : id);
 
   const tasks = cache[tab];
   const isLoading = tasks === null;
-  const filterItems = [{ id: 'self', label: 'Self', c: AC.self }, { id: 'common', label: 'Common', c: AC.common }, ...connections.map(c => ({ id: c.user_id, label: c.name || c.email, c: AC.other }))];
+  const filterItems = [
+    { id: 'self', label: 'Self', c: AC.self },
+    { id: 'common', label: 'Common', c: AC.common },
+    ...connections.map(c => ({ id: c.user_id, label: c.name || c.email, c: AC.other })),
+    ...groups.map(g => ({ id: `group:${g.group_id}`, label: g.name, c: AC.group })),
+  ];
 
   const renderTask = ({ item }: { item: Task }) => {
     const sel = selectedIds.has(item.task_id);
@@ -190,7 +206,12 @@ export default function TasksScreen() {
         <Modal visible={showAssign} transparent animationType="slide">
           <TouchableOpacity style={st.modalOverlay} onPress={() => setShowAssign(false)} activeOpacity={1}>
             <View style={st.modalSheet}><View style={st.modalHandle} /><Text style={st.modalTitle}>Assign To</Text>
-              {[{id:'self',label:'Self'}, ...connections.map(c=>({id:c.user_id,label:c.name||c.email})), {id:'common',label:'Common'}].map(o=>(
+              {[
+                {id:'self',label:'Self'},
+                ...connections.map(c=>({id:c.user_id,label:c.name||c.email})),
+                ...groups.map(g=>({id:`group:${g.group_id}`,label:`${g.name} (group)`})),
+                {id:'common',label:'Common'},
+              ].map(o=>(
                 <TouchableOpacity key={o.id} testID={`assign-option-${o.id}`} style={[st.modalOpt, assignedTo===o.id && st.modalOptOn]} onPress={()=>{setAndPersistAssign(o.id);setShowAssign(false);}}>
                   <View style={st.modalOptLeft}><View style={[st.legendDot,{backgroundColor:gc(o.id)}]} /><Text style={st.modalOptText}>{o.label}</Text></View>
                   {assignedTo===o.id && <Ionicons name="checkmark" size={18} color={C.text} />}
