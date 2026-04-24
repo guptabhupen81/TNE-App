@@ -155,6 +155,9 @@ backend:
           comment: "FIXED: Changed get_user_groups(active_only=True → False) in both get_tasks and get_expenses visibility clauses so inactive groups remain visible to members. /groups/active dropdown/filter still only returns active groups."
         - working: true
           agent: "testing"
+          comment: "Retest PASSED (66/66). After discontinue, /groups/active excludes the group (both users); /groups lists it with status=inactive; /tasks and /expenses still return group-assigned items for both owner and accepted members; filter=group:<inactive_id> also works."
+        - working: true
+          agent: "testing"
           comment: "Retest PASS (66/66). After owner A discontinues group G, tasks and expenses assigned to group:{G.group_id} remain visible to BOTH owner A and accepted member B via GET /api/tasks and GET /api/expenses. /api/groups/active correctly excludes G for both users, while GET /api/groups still lists it with status=inactive. Filter=group:{inactive_gid} also continues to return the items for member B. Sanity regression for active-group visibility, non-member 403, filter=group:{id}, RBAC, backup create/restore, auth, invitations, preferences all green."
 
 frontend:
