@@ -336,12 +336,40 @@ def main():
     # Items still visible to members despite inactive
     r = requests.get(f"{API}/tasks", headers=h(token_b))
     btasks = r.json() if r.status_code == 200 else []
-    # Per spec: inactive groups items still visible to existing members. Our impl filters
-    # active groups only — let's check. If implementation treats inactive as hidden,
-    # this will FAIL. Record accordingly.
     still_visible = any(t.get("task_id") == group_task_id for t in btasks)
-    record("Tasks: inactive-group tasks still visible to existing members (spec)",
+    record("Tasks: inactive-group tasks still visible to member B (spec)",
            still_visible, f"found={still_visible} n={len(btasks)}")
+
+    r = requests.get(f"{API}/tasks", headers=h(token_a))
+    atasks = r.json() if r.status_code == 200 else []
+    a_still_visible = any(t.get("task_id") == group_task_id for t in atasks)
+    record("Tasks: inactive-group tasks still visible to owner A (spec)",
+           a_still_visible, f"found={a_still_visible} n={len(atasks)}")
+
+    r = requests.get(f"{API}/expenses", headers=h(token_b))
+    bexps = r.json() if r.status_code == 200 else []
+    exp_b_visible = any(e.get("expense_id") == group_exp_id for e in bexps)
+    record("Expenses: inactive-group expenses still visible to member B (spec)",
+           exp_b_visible, f"found={exp_b_visible} n={len(bexps)}")
+
+    r = requests.get(f"{API}/expenses", headers=h(token_a))
+    aexps = r.json() if r.status_code == 200 else []
+    exp_a_visible = any(e.get("expense_id") == group_exp_id for e in aexps)
+    record("Expenses: inactive-group expenses still visible to owner A (spec)",
+           exp_a_visible, f"found={exp_a_visible} n={len(aexps)}")
+
+    # Sanity: /groups/active excludes inactive for both users (already checked above)
+    # Filter=group:{inactive_gid} should still return the items per member visibility
+    r = requests.get(f"{API}/tasks", headers=h(token_b), params={"filter": f"group:{gid}"})
+    btasks_f = r.json() if r.status_code == 200 else []
+    record("Tasks: filter=group:{inactive_gid} still returns items for B",
+           any(t.get("task_id") == group_task_id for t in btasks_f),
+           f"n={len(btasks_f)}")
+    r = requests.get(f"{API}/expenses", headers=h(token_b), params={"filter": f"group:{gid}"})
+    bexps_f = r.json() if r.status_code == 200 else []
+    record("Expenses: filter=group:{inactive_gid} still returns items for B",
+           any(e.get("expense_id") == group_exp_id for e in bexps_f),
+           f"n={len(bexps_f)}")
 
     # 19) Create second group for reject/leave testing
     r = requests.post(f"{API}/groups",

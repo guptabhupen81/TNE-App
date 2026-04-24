@@ -312,8 +312,8 @@ async def get_tasks(request: Request, status: str = "pending", sort: str = "asc"
     connections = await get_connections(user_id)
     task_conn_ids = [c["user_id"] for c in connections if c["scope"] in ("task", "both")]
 
-    # Active groups user belongs to that include tasks scope
-    all_groups = await get_user_groups(user_id, active_only=True, accepted_only=True)
+    # Groups user belongs to that include tasks scope (include inactive for visibility of past items)
+    all_groups = await get_user_groups(user_id, active_only=False, accepted_only=True)
     task_groups = [g for g in all_groups if g.get("scope") in ("tasks", "both")]
     task_group_assigns = [f"group:{g['group_id']}" for g in task_groups]
 
@@ -420,8 +420,8 @@ async def get_expenses(request: Request, status: str = "pending", sort: str = "d
     connections = await get_connections(user_id)
     exp_conn_ids = [c["user_id"] for c in connections if c["scope"] in ("expense", "both")]
 
-    # Active groups with expenses scope
-    all_groups = await get_user_groups(user_id, active_only=True, accepted_only=True)
+    # Groups with expenses scope (include inactive for visibility)
+    all_groups = await get_user_groups(user_id, active_only=False, accepted_only=True)
     exp_groups = [g for g in all_groups if g.get("scope") in ("expenses", "both")]
     exp_group_assigns = [f"group:{g['group_id']}" for g in exp_groups]
 

@@ -138,11 +138,11 @@ backend:
 
   - task: "Tasks/Expenses group assignment support and visibility filtering"
     implemented: true
-    working: false
+    working: true
     file: "backend/server.py"
-    stuck_count: 1
+    stuck_count: 0
     priority: "high"
-    needs_retesting: true
+    needs_retesting: false
     status_history:
         - working: "NA"
           agent: "main"
@@ -150,6 +150,12 @@ backend:
         - working: false
           agent: "testing"
           comment: "Core flows work: POST /tasks and /expenses with assigned_to='group:{id}' succeed for owner/accepted members and return 403 for non-members; items appear in members' lists after accepting; filter=group:{id} correctly narrows results. BUG / SPEC VIOLATION: After owner discontinues a group (status=inactive), tasks/expenses assigned to that group are no longer visible to member B (only visible to B if B was the creator). Per spec: 'Inactive groups: items still visible to existing members but group not in /groups/active.' Root cause: get_tasks and get_expenses call get_user_groups(active_only=True), so assignments like 'group:<inactive_id>' are excluded from or_clauses and members lose visibility. Fix: include inactive groups (where user is accepted member or owner) in the or_clauses for tasks/expenses fetch; keep /groups/active as-is."
+        - working: "NA"
+          agent: "main"
+          comment: "FIXED: Changed get_user_groups(active_only=True → False) in both get_tasks and get_expenses visibility clauses so inactive groups remain visible to members. /groups/active dropdown/filter still only returns active groups."
+        - working: true
+          agent: "testing"
+          comment: "Retest PASS (66/66). After owner A discontinues group G, tasks and expenses assigned to group:{G.group_id} remain visible to BOTH owner A and accepted member B via GET /api/tasks and GET /api/expenses. /api/groups/active correctly excludes G for both users, while GET /api/groups still lists it with status=inactive. Filter=group:{inactive_gid} also continues to return the items for member B. Sanity regression for active-group visibility, non-member 403, filter=group:{id}, RBAC, backup create/restore, auth, invitations, preferences all green."
 
 frontend:
   - task: "Local backup screen (AppData + Download + Browse device picker)"
@@ -195,8 +201,7 @@ metadata:
   run_ui: false
 
 test_plan:
-  current_focus:
-    - "Tasks/Expenses group assignment support and visibility filtering"
+  current_focus: []
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
@@ -206,3 +211,5 @@ agent_communication:
       message: "Major refactor complete. Removed Google Drive backup (all /api/drive/* routes), migrated backup endpoints to blob-based (create returns blob, restore takes blob). Added Groups feature end-to-end (backend collection + 10 endpoints, Groups tab with invite/manage flow, group-based Task/Expense assignment and filtering). Please test all 3 backend tasks. Credentials: any email (OTP in /var/log/supervisor/backend.*.log) or guptabhupen@gmail.com via Resend. Scope values must be 'tasks'|'expenses'|'both', access_type 'full'|'view'. Group assigned_to format 'group:<group_id>'."
     - agent: "testing"
       message: "Backend testing complete: 60/61 assertions PASS. PASS areas: removed Drive/backup endpoints return 404; new blob-based backup create/restore including password validation, wrong-password, corrupted-blob; full Groups CRUD with RBAC (create, list owned/joined/pending, /groups/active, add/remove, accept/reject/leave, discontinue, update); invalid access_type/scope rejected; non-owner/non-connection restrictions enforced; owner cannot leave; task/expense group assignment works for owner and accepted members; filter=group:{id} works. 1 FAIL — SPEC VIOLATION: after a group is discontinued (status=inactive), tasks and expenses assigned to that group are no longer visible to non-creator members. Spec says items should still be visible to existing members even when the group is inactive. Fix in backend/server.py get_tasks and get_expenses: pass active_only=False when collecting group assignments for or_clauses (or run two queries — active for the dropdown/filter, but include inactive for membership-based visibility). /groups/active must keep the active-only behaviour. Regression for auth/invitations/preferences/tasks/expenses all green."
+    - agent: "testing"
+      message: "Retest of the inactive-group visibility fix PASSED: 66/66 assertions green. After owner A discontinues group G, both owner A and accepted member B still see the group-assigned tasks in GET /api/tasks and group-assigned expenses in GET /api/expenses. /api/groups/active correctly omits G for both users; GET /api/groups still returns it with status=inactive. filter=group:{inactive_gid} also continues to return items for B. Full sanity regression for active-group items, filter=group:{id}, RBAC (non-owner add/remove/discontinue/edit = 403, owner-cannot-add-non-connection = 400, owner-cannot-leave = 400), reject/leave/remove flows, blob-based backup create+restore (+short-password/wrong-password/corrupted-blob), auth, invitations, preferences, tasks/expenses CRUD+toggle — all green. No outstanding backend issues."
