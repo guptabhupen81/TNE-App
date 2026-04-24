@@ -261,22 +261,10 @@ export default function BackupScreen() {
             {!hasPassword && <Text style={st.warnText}>Set encryption password first</Text>}
           </View>
 
-          {/* Backup History & Restore */}
+          {/* Backup History */}
           <View style={st.section}>
-            <View style={st.rowBetween}>
-              <Text style={st.sectionTitle}>Local Backups ({backups.length})</Text>
-              <TouchableOpacity testID="browse-device-btn" onPress={pickFromDevice} style={st.browseBtn}>
-                <Ionicons name="folder-open-outline" size={14} color={C.text} /><Text style={st.browseText}>Browse device…</Text>
-              </TouchableOpacity>
-            </View>
-            {importedBlob && (
-              <View style={st.importedBox}>
-                <Ionicons name="document-attach-outline" size={16} color={C.text} />
-                <Text style={st.importedText} numberOfLines={1}>{importedBlob.name}</Text>
-                <TouchableOpacity onPress={() => setImportedBlob(null)}><Ionicons name="close-circle" size={18} color={C.muted} /></TouchableOpacity>
-              </View>
-            )}
-            {backups.length === 0 && !importedBlob ? <Text style={st.hint}>No backups yet. Tap &quot;Back Up&quot; to create one.</Text> : backups.map(b => (
+            <Text style={st.sectionTitle}>Local Backups ({backups.length})</Text>
+            {backups.length === 0 ? <Text style={st.hint}>No backups yet. Tap &quot;Back Up&quot; to create one.</Text> : backups.map(b => (
               <View key={b.name} style={[st.bkpRow, selectedRestore?.name === b.name && st.bkpRowSel]}>
                 <TouchableOpacity testID={`backup-${b.name}`} style={st.bkpLeft} onPress={() => { setSelectedRestore(selectedRestore?.name === b.name ? null : b); setImportedBlob(null); }}>
                   <Ionicons name={selectedRestore?.name === b.name ? 'radio-button-on' : 'radio-button-off'} size={18} color={selectedRestore?.name === b.name ? C.primary : C.muted} />
@@ -289,19 +277,50 @@ export default function BackupScreen() {
                 <TouchableOpacity testID={`delete-${b.name}`} onPress={() => deleteBackup(b)} style={st.iconBtn}><Ionicons name="trash-outline" size={18} color={C.error} /></TouchableOpacity>
               </View>
             ))}
-            {(selectedRestore || importedBlob) && (
-              <View style={st.restoreBox}>
-                <Text style={st.subLabel}>Password to decrypt</Text>
-                <View style={st.pwRow}>
-                  <Ionicons name="lock-open-outline" size={16} color={C.muted} />
-                  <TextInput testID="restore-password" style={st.pwInput} placeholder="Backup password" placeholderTextColor={C.muted} value={restorePassword} onChangeText={setRestorePassword} secureTextEntry={!showRestorePw} />
-                  <TouchableOpacity onPress={() => setShowRestorePw(!showRestorePw)}><Ionicons name={showRestorePw ? 'eye-off' : 'eye'} size={18} color={C.muted} /></TouchableOpacity>
-                </View>
-                <TouchableOpacity testID="restore-btn" style={[st.restoreBtn, restoring && st.btnOff]} onPress={restoreBackup} disabled={restoring}>
-                  {restoring ? <ActivityIndicator color="#FFF" size="small" /> : <><Ionicons name="refresh-outline" size={18} color="#FFF" /><Text style={st.restoreBtnText}>Restore</Text></>}
-                </TouchableOpacity>
+          </View>
+
+          {/* Restore Section (always visible) */}
+          <View style={st.section}>
+            <Text style={st.sectionTitle}>Restore Backup</Text>
+            <Text style={st.hint}>Pick a backup from the list above, or browse a downloaded file from your device.</Text>
+
+            {/* Current selection card */}
+            <View style={st.selBox}>
+              <Ionicons name={selectedRestore ? 'folder-outline' : importedBlob ? 'document-attach-outline' : 'alert-circle-outline'} size={18} color={selectedRestore || importedBlob ? C.text : C.muted} />
+              <View style={st.flex1}>
+                <Text style={[st.selLabel, !(selectedRestore || importedBlob) && st.selLabelEmpty]} numberOfLines={1}>
+                  {selectedRestore ? selectedRestore.name : importedBlob ? importedBlob.name : 'No backup selected'}
+                </Text>
+                <Text style={st.selHint}>
+                  {selectedRestore ? 'From app storage' : importedBlob ? 'From device' : 'Select from list or browse device'}
+                </Text>
               </View>
-            )}
+              {(selectedRestore || importedBlob) && (
+                <TouchableOpacity testID="clear-selection" onPress={() => { setSelectedRestore(null); setImportedBlob(null); }}>
+                  <Ionicons name="close-circle" size={20} color={C.muted} />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <TouchableOpacity testID="browse-device-btn" onPress={pickFromDevice} style={st.browseBtnFull}>
+              <Ionicons name="folder-open-outline" size={16} color={C.text} />
+              <Text style={st.browseBtnFullText}>Browse downloaded files…</Text>
+            </TouchableOpacity>
+
+            <Text style={[st.subLabel, { marginTop: 14 }]}>Password to decrypt</Text>
+            <View style={st.pwRow}>
+              <Ionicons name="lock-open-outline" size={16} color={C.muted} />
+              <TextInput testID="restore-password" style={st.pwInput} placeholder="Backup password" placeholderTextColor={C.muted} value={restorePassword} onChangeText={setRestorePassword} secureTextEntry={!showRestorePw} />
+              <TouchableOpacity onPress={() => setShowRestorePw(!showRestorePw)}><Ionicons name={showRestorePw ? 'eye-off' : 'eye'} size={18} color={C.muted} /></TouchableOpacity>
+            </View>
+            <TouchableOpacity
+              testID="restore-btn"
+              style={[st.restoreBtn, (restoring || (!selectedRestore && !importedBlob)) && st.btnOff]}
+              onPress={restoreBackup}
+              disabled={restoring || (!selectedRestore && !importedBlob)}
+            >
+              {restoring ? <ActivityIndicator color="#FFF" size="small" /> : <><Ionicons name="refresh-outline" size={18} color="#FFF" /><Text style={st.restoreBtnText}>Restore</Text></>}
+            </TouchableOpacity>
           </View>
 
           <Text style={st.footerNote}>Encrypted with AES-256. Remember your password — it cannot be recovered.</Text>
@@ -325,6 +344,12 @@ const st = StyleSheet.create({
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
   browseBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#F0F0F0' },
   browseText: { fontSize: 11, fontWeight: '700', color: C.text },
+  browseBtnFull: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 11, borderRadius: 10, backgroundColor: '#F0F0F0', marginTop: 8 },
+  browseBtnFullText: { fontSize: 13, fontWeight: '700', color: C.text },
+  selBox: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, backgroundColor: '#F5F5F5', borderRadius: 10, marginBottom: 4 },
+  selLabel: { fontSize: 13, fontWeight: '700', color: C.text },
+  selLabelEmpty: { fontWeight: '500', color: C.muted },
+  selHint: { fontSize: 11, color: C.muted, marginTop: 1 },
   importedBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, backgroundColor: '#E8FFF0', borderRadius: 8, marginBottom: 8 },
   importedText: { flex: 1, fontSize: 12, fontWeight: '600', color: C.text },
   pwSetRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
