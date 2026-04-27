@@ -8,6 +8,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/AuthContext';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { useOnline } from '../../utils/useOnline';
+import { cacheGet, cacheSet } from '../../utils/cache';
+import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', other: '#81F499', group: '#FFB5E8' };
@@ -46,16 +49,36 @@ export default function ExpensesScreen() {
 
   const fetchForTab = useCallback(async (t: Tab, opts?: { refresh?: boolean }) => {
     if (opts?.refresh) setRefreshing(true);
+    const ckey = `expenses_${t}`;
     try {
       let params = searchQuery ? `search=${encodeURIComponent(searchQuery)}` : `status=${t}&sort=${sortOrder}`;
       if (filterBy && filterBy !== 'all') params += `&filter=${encodeURIComponent(filterBy)}`;
       const res = await apiFetch(`/expenses?${params}`);
-      if (res.ok) { const data = await res.json(); setCache(prev => ({ ...prev, [t]: data })); }
-    } catch (e) { console.error(e); }
+      if (res.ok) {
+        const data = await res.json();
+        setCache(prev => ({ ...prev, [t]: data }));
+        if (!searchQuery && (!filterBy || filterBy === 'all')) await cacheSet(ckey, data);
+      } else { throw new Error('non-ok'); }
+    } catch {
+      const cached = await cacheGet<Expense[]>(ckey);
+      setCache(prev => ({ ...prev, [t]: prev[t] ?? cached ?? [] }));
+    }
     finally { setRefreshing(false); }
   }, [sortOrder, searchQuery, filterBy, apiFetch]);
 
   const fetchBoth = useCallback(async () => { await Promise.all([fetchForTab('pending'), fetchForTab('updated')]); }, [fetchForTab]);
+
+  const drainAndRefresh = useCallback(async () => {
+    if (!online) return;
+    const len = await queueLength();
+    if (len === 0) { setPendingSync(0); return; }
+    const r = await drainQueue(apiFetch);
+    setPendingSync(await queueLength());
+    if (r.synced > 0) fetchBoth();
+  }, [online, apiFetch, fetchBoth]);
+
+  useEffect(() => { drainAndRefresh(); }, [drainAndRefresh]);
+  useEffect(() => { queueLength().then(setPendingSync); }, [cache.pending, cache.updated]);
 
   const fetchConnections = useCallback(async () => {
     try {
@@ -89,10 +112,28 @@ export default function ExpensesScreen() {
 
   const createExpense = async () => {
     const t = inputText.trim(); if (!t) return;
-    try {
-      const res = await apiFetch('/expenses', { method: 'POST', body: JSON.stringify({ text: t, assigned_to: assignedTo }) });
-      if (res.ok) { setInputText(''); fetchBoth(); } else { const err = await res.json(); alert(err.detail || 'Failed'); }
-    } catch (e) {}
+    // Parse amount/purpose locally for optimistic display (server does the real parsing)
+    const m = t.match(/^([\d.,]+)\s*(.*)$/);
+    const amount = m ? parseFloat(m[1].replace(/,/g, '')) || 0 : 0;
+    const purpose = m ? m[2] : t;
+    const tmpId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2,5)}`;
+    const optimistic: Expense = {
+      expense_id: tmpId, amount, purpose, text: t, status: 'pending',
+      created_by: user?.user_id || '', created_by_name: user?.short_name || user?.name || '',
+      assigned_to: assignedTo, assigned_to_name: getLabel(),
+      created_at: new Date().toISOString(), updated_at: null, _pending: true,
+    };
+    setCache(prev => ({ ...prev, pending: [optimistic, ...(prev.pending || [])] }));
+    setInputText('');
+    if (online) {
+      try {
+        const res = await apiFetch('/expenses', { method: 'POST', body: JSON.stringify({ text: t, assigned_to: assignedTo }) });
+        if (res.ok) { fetchBoth(); return; }
+        const err = await res.json(); alert(err.detail || 'Failed'); return;
+      } catch { /* fall through */ }
+    }
+    await enqueue({ kind: 'expense_create', endpoint: '/expenses', method: 'POST', body: { text: t, assigned_to: assignedTo }, optimisticId: tmpId });
+    setPendingSync(await queueLength());
   };
 
   const markUpdated = async () => {
@@ -100,7 +141,14 @@ export default function ExpensesScreen() {
     const ids = Array.from(selectedIds);
     setCache(prev => ({ ...prev, pending: (prev.pending || []).filter(e => !ids.includes(e.expense_id)) }));
     setSelectedIds(new Set());
-    try { await apiFetch('/expenses/toggle', { method: 'PUT', body: JSON.stringify({ expense_ids: ids }) }); fetchBoth(); } catch (e) {}
+    if (online) {
+      try { const res = await apiFetch('/expenses/toggle', { method: 'PUT', body: JSON.stringify({ expense_ids: ids }) }); if (res.ok) { fetchBoth(); return; } } catch { /* fall through */ }
+    }
+    for (const id of ids) {
+      if (id.startsWith('tmp_')) continue;
+      await enqueue({ kind: 'expense_toggle', endpoint: '/expenses/toggle', method: 'PUT', body: { expense_ids: [id] } });
+    }
+    setPendingSync(await queueLength());
   };
 
   const toggleSelected = (id: string) => setSelectedIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -132,6 +180,7 @@ export default function ExpensesScreen() {
         <View style={[st.dot, { backgroundColor: gc(item.assigned_to) }]} />
         <Text style={st.purposeText} numberOfLines={2}>{item.purpose}</Text>
         <Text style={st.amountText}>{item.amount}</Text>
+        {item._pending ? <Ionicons name="cloud-upload-outline" size={14} color={C.muted} style={{ marginRight: 4 }} /> : null}
         <Text style={st.rowDate}>{date}</Text>
       </TouchableOpacity>
     );
@@ -140,6 +189,12 @@ export default function ExpensesScreen() {
   return (
     <SafeAreaView style={st.safe}>
       <KeyboardAvoidingView style={st.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        {(!online || pendingSync > 0) && (
+          <View testID="offline-banner-exp" style={[st.banner, !online ? st.bannerOff : st.bannerSync]}>
+            <Ionicons name={online ? 'cloud-upload-outline' : 'cloud-offline-outline'} size={14} color={C.text} />
+            <Text style={st.bannerText}>{online ? `${pendingSync} pending sync…` : `Offline${pendingSync > 0 ? ` · ${pendingSync} pending` : ''}`}</Text>
+          </View>
+        )}
         <View style={st.header}>
           <Text style={st.title}>Expenses</Text>
           <TouchableOpacity testID="expense-sort-button" onPress={changeSortOrder} style={st.sortBtn}>
@@ -225,6 +280,10 @@ export default function ExpensesScreen() {
 
 const st = StyleSheet.create({
   safe:{flex:1,backgroundColor:C.bg}, flex:{flex:1},
+  banner: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 6 },
+  bannerOff: { backgroundColor: '#FFE0E0' },
+  bannerSync: { backgroundColor: '#FFF8DB' },
+  bannerText: { fontSize: 11, fontWeight: '700', color: C.text },
   header:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',paddingHorizontal:20,paddingTop:14,paddingBottom:6},
   title:{fontSize:24,fontWeight:'800',color:C.text},
   sortBtn:{flexDirection:'row',alignItems:'center',gap:4,paddingHorizontal:10,paddingVertical:6,borderRadius:8,backgroundColor:'#F0F0F0'},

@@ -8,6 +8,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/AuthContext';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { useOnline } from '../../utils/useOnline';
+import { cacheGet, cacheSet } from '../../utils/cache';
+import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', common: '#F2C94C', other: '#81F499', group: '#FFB5E8' };
@@ -15,13 +18,15 @@ const MO = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','D
 const fmtD = (d: string) => { const t = new Date(d); return `${String(t.getDate()).padStart(2,'0')}-${MO[t.getMonth()]}`; };
 const gc = (a: string) => a === 'self' ? AC.self : a === 'common' ? AC.common : a.startsWith('group:') ? AC.group : AC.other;
 
-interface Task { task_id: string; text: string; status: string; created_by: string; created_by_name: string; assigned_to: string; assigned_to_name: string; created_at: string; completed_at: string | null; completed_by_name: string | null; }
+interface Task { task_id: string; text: string; status: string; created_by: string; created_by_name: string; assigned_to: string; assigned_to_name: string; created_at: string; completed_at: string | null; completed_by_name: string | null; _pending?: boolean; }
 interface Conn { user_id: string; name: string; email: string; scope: string; }
 interface Group { group_id: string; name: string; scope: string; access_type: string; is_owner: boolean; }
 type Tab = 'pending' | 'completed';
 
 export default function TasksScreen() {
   const { user, apiFetch } = useAuth();
+  const online = useOnline();
+  const [pendingSync, setPendingSync] = useState(0);
   const [cache, setCache] = useState<Record<string, Task[] | null>>({ pending: null, completed: null });
   const [tab, setTab] = useState<Tab>('pending');
   const [sortOrder, setSortOrder] = useState<'asc'|'desc'>('asc');
@@ -47,16 +52,38 @@ export default function TasksScreen() {
 
   const fetchForTab = useCallback(async (t: Tab, opts?: { refresh?: boolean }) => {
     if (opts?.refresh) setRefreshing(true);
+    const ckey = `tasks_${t}`;
     try {
       let params = searchQuery ? `search=${encodeURIComponent(searchQuery)}` : `status=${t}&sort=${sortOrder}`;
       if (filterBy && filterBy !== 'all') params += `&filter=${encodeURIComponent(filterBy)}`;
       const res = await apiFetch(`/tasks?${params}`);
-      if (res.ok) { const data = await res.json(); setCache(prev => ({ ...prev, [t]: data })); }
-    } catch (e) { console.error(e); }
+      if (res.ok) {
+        const data = await res.json();
+        setCache(prev => ({ ...prev, [t]: data }));
+        if (!searchQuery && (!filterBy || filterBy === 'all')) await cacheSet(ckey, data);
+      } else { throw new Error('non-ok'); }
+    } catch (e) {
+      // Offline / error: serve cache
+      const cached = await cacheGet<Task[]>(ckey);
+      setCache(prev => ({ ...prev, [t]: prev[t] ?? cached ?? [] }));
+    }
     finally { setRefreshing(false); }
   }, [sortOrder, searchQuery, filterBy, apiFetch]);
 
   const fetchBoth = useCallback(async () => { await Promise.all([fetchForTab('pending'), fetchForTab('completed')]); }, [fetchForTab]);
+
+  // Offline queue draining when online
+  const drainAndRefresh = useCallback(async () => {
+    if (!online) return;
+    const len = await queueLength();
+    if (len === 0) { setPendingSync(0); return; }
+    const r = await drainQueue(apiFetch);
+    setPendingSync(await queueLength());
+    if (r.synced > 0) fetchBoth();
+  }, [online, apiFetch, fetchBoth]);
+
+  useEffect(() => { drainAndRefresh(); }, [drainAndRefresh]);
+  useEffect(() => { queueLength().then(setPendingSync); }, [cache.pending, cache.completed]);
 
   const fetchConnections = useCallback(async () => {
     try {
@@ -91,7 +118,23 @@ export default function TasksScreen() {
 
   const createTask = async () => {
     const t = inputText.trim(); if (!t) return;
-    try { const res = await apiFetch('/tasks', { method: 'POST', body: JSON.stringify({ text: t, assigned_to: assignedTo }) }); if (res.ok) { setInputText(''); fetchBoth(); } } catch (e) {}
+    const tmpId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2,5)}`;
+    const optimistic: Task = {
+      task_id: tmpId, text: t, status: 'pending',
+      created_by: user?.user_id || '', created_by_name: user?.short_name || user?.name || '',
+      assigned_to: assignedTo, assigned_to_name: getLabel(),
+      created_at: new Date().toISOString(), completed_at: null, completed_by_name: null, _pending: true,
+    };
+    setCache(prev => ({ ...prev, pending: [optimistic, ...(prev.pending || [])] }));
+    setInputText('');
+    if (online) {
+      try {
+        const res = await apiFetch('/tasks', { method: 'POST', body: JSON.stringify({ text: t, assigned_to: assignedTo }) });
+        if (res.ok) { fetchBoth(); return; }
+      } catch { /* fall through to queue */ }
+    }
+    await enqueue({ kind: 'task_create', endpoint: '/tasks', method: 'POST', body: { text: t, assigned_to: assignedTo }, optimisticId: tmpId });
+    setPendingSync(await queueLength());
   };
 
   const completeSelected = async () => {
@@ -99,7 +142,15 @@ export default function TasksScreen() {
     const ids = Array.from(selectedIds);
     setCache(prev => ({ ...prev, pending: (prev.pending || []).filter(t => !ids.includes(t.task_id)) }));
     setSelectedIds(new Set());
-    try { await apiFetch('/tasks/complete', { method: 'PUT', body: JSON.stringify({ task_ids: ids }) }); fetchBoth(); } catch (e) {}
+    if (online) {
+      try { const res = await apiFetch('/tasks/complete', { method: 'PUT', body: JSON.stringify({ task_ids: ids }) }); if (res.ok) { fetchBoth(); return; } } catch { /* fall through */ }
+    }
+    // Queue completion (skip tmp ids — they will be created online soon and naturally pending until drained)
+    for (const id of ids) {
+      if (id.startsWith('tmp_')) continue;
+      await enqueue({ kind: 'task_toggle', endpoint: '/tasks/complete', method: 'PUT', body: { task_ids: [id] } });
+    }
+    setPendingSync(await queueLength());
   };
 
   const toggleSelect = (id: string) => setSelectedIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -132,6 +183,7 @@ export default function TasksScreen() {
         )}
         <View style={[st.dot, { backgroundColor: gc(item.assigned_to) }]} />
         <Text style={[st.rowText, tab === 'completed' && st.rowTextDone]} numberOfLines={2}>{item.text}</Text>
+        {item._pending ? <Ionicons name="cloud-upload-outline" size={14} color={C.muted} style={{ marginRight: 4 }} /> : null}
         <Text style={st.rowDate}>{date}</Text>
       </TouchableOpacity>
     );
@@ -140,6 +192,12 @@ export default function TasksScreen() {
   return (
     <SafeAreaView style={st.safe}>
       <KeyboardAvoidingView style={st.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        {(!online || pendingSync > 0) && (
+          <View testID="offline-banner" style={[st.banner, !online ? st.bannerOff : st.bannerSync]}>
+            <Ionicons name={online ? 'cloud-upload-outline' : 'cloud-offline-outline'} size={14} color={C.text} />
+            <Text style={st.bannerText}>{online ? `${pendingSync} pending sync…` : `Offline${pendingSync > 0 ? ` · ${pendingSync} pending` : ''}`}</Text>
+          </View>
+        )}
         <View style={st.header}>
           <Text style={st.title}>Tasks</Text>
           <TouchableOpacity testID="task-sort-button" onPress={changeSortOrder} style={st.sortBtn}>
@@ -227,6 +285,10 @@ export default function TasksScreen() {
 
 const st = StyleSheet.create({
   safe:{flex:1,backgroundColor:C.bg}, flex:{flex:1},
+  banner: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 6 },
+  bannerOff: { backgroundColor: '#FFE0E0' },
+  bannerSync: { backgroundColor: '#FFF8DB' },
+  bannerText: { fontSize: 11, fontWeight: '700', color: C.text },
   header:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',paddingHorizontal:20,paddingTop:14,paddingBottom:6},
   title:{fontSize:24,fontWeight:'800',color:C.text},
   sortBtn:{flexDirection:'row',alignItems:'center',gap:4,paddingHorizontal:10,paddingVertical:6,borderRadius:8,backgroundColor:'#F0F0F0'},

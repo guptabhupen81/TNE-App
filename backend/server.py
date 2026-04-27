@@ -203,6 +203,7 @@ async def send_otp(req: SendOTPRequest):
     return {
         "message": "OTP sent successfully",
         "email_sent": email_sent,
+        "dev_otp": otp if not email_sent else None,
     }
 
 
