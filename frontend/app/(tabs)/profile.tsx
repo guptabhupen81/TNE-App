@@ -14,6 +14,8 @@ export default function ProfileScreen() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [accessType, setAccessType] = useState<'view'|'full'>('full');
   const [scope, setScope] = useState<'both'|'task'|'expense'>('both');
+  const [inviteGroupIds, setInviteGroupIds] = useState<string[]>([]);
+  const [activeGroups, setActiveGroups] = useState<{group_id:string;name:string;scope:string}[]>([]);
   const [sending, setSending] = useState(false);
   const [invitations, setInvitations] = useState<{received:any[];sent:any[]}>({received:[],sent:[]});
   const [connections, setConnections] = useState<any[]>([]);
@@ -21,9 +23,13 @@ export default function ProfileScreen() {
 
   const fetchData = useCallback(async () => {
     try {
-      const [invRes, connRes] = await Promise.all([apiFetch('/invitations'), apiFetch('/connections')]);
+      const [invRes, connRes, grpRes] = await Promise.all([apiFetch('/invitations'), apiFetch('/connections'), apiFetch('/groups/active')]);
       if (invRes.ok) setInvitations(await invRes.json());
       if (connRes.ok) setConnections(await connRes.json());
+      if (grpRes.ok) {
+        const gs = await grpRes.json();
+        setActiveGroups(gs.filter((g: any) => g.is_owner));
+      }
     } catch (e) {}
     finally { setInitialLoading(false); }
   }, [apiFetch]);
@@ -47,8 +53,8 @@ export default function ProfileScreen() {
     if (!inviteEmail.trim() || !inviteEmail.includes('@')) { Alert.alert('Error', 'Please enter a valid email'); return; }
     setSending(true);
     try {
-      const res = await apiFetch('/invitations', { method: 'POST', body: JSON.stringify({ to_email: inviteEmail.trim().toLowerCase(), access_type: accessType, scope }) });
-      if (res.ok) { setInviteEmail(''); Alert.alert('Success', 'Invitation sent!'); fetchData(); }
+      const res = await apiFetch('/invitations', { method: 'POST', body: JSON.stringify({ to_email: inviteEmail.trim().toLowerCase(), access_type: accessType, scope, group_ids: inviteGroupIds }) });
+      if (res.ok) { setInviteEmail(''); setInviteGroupIds([]); Alert.alert('Success', 'Invitation sent!'); fetchData(); }
       else { const err = await res.json(); Alert.alert('Error', err.detail || 'Failed'); }
     } catch (e) {} finally { setSending(false); }
   };
@@ -95,6 +101,27 @@ export default function ProfileScreen() {
               </TouchableOpacity>
             ))}
           </View>
+          {activeGroups.length > 0 && (
+            <View style={s.groupPickWrap}>
+              <Text style={s.optLabel}>Add to groups (optional)</Text>
+              <View style={s.groupChipsRow}>
+                {activeGroups.map(g => {
+                  const on = inviteGroupIds.includes(g.group_id);
+                  return (
+                    <TouchableOpacity
+                      key={g.group_id}
+                      testID={`invite-group-${g.group_id}`}
+                      style={[s.groupChip, on && s.groupChipOn]}
+                      onPress={() => setInviteGroupIds(prev => on ? prev.filter(x => x !== g.group_id) : [...prev, g.group_id])}
+                    >
+                      <Ionicons name={on ? 'checkmark-circle' : 'add-circle-outline'} size={14} color={on ? C.text : C.muted} />
+                      <Text style={[s.groupChipText, on && s.groupChipTextOn]}>{g.name}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
           <TouchableOpacity testID="send-invite-button" style={[s.inviteBtn, sending && s.btnOff]} onPress={sendInvite} disabled={sending}>
             {sending ? <ActivityIndicator size="small" color="#FFF" /> : <Text style={s.inviteBtnText}>Send Invitation</Text>}
           </TouchableOpacity>
@@ -181,6 +208,12 @@ const s = StyleSheet.create({
   inviteBtn: { backgroundColor: C.text, borderRadius: 10, paddingVertical: 12, alignItems: 'center', marginTop: 4 },
   btnOff: { opacity: 0.6 },
   inviteBtnText: { fontSize: 14, fontWeight: '700', color: '#FFF' },
+  groupPickWrap: { marginTop: 12, marginBottom: 4 },
+  groupChipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
+  groupChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: '#F0F0F0' },
+  groupChipOn: { backgroundColor: '#FFB5E8' },
+  groupChipText: { fontSize: 11, fontWeight: '600', color: C.muted },
+  groupChipTextOn: { color: C.text },
   invRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
   invName: { fontSize: 14, fontWeight: '600', color: C.text },
   invDetail: { fontSize: 12, color: C.muted, marginTop: 1, textTransform: 'capitalize' },

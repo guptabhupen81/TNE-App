@@ -11,6 +11,7 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useOnline } from '../../utils/useOnline';
 import { cacheGet, cacheSet } from '../../utils/cache';
 import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
+import ItemActionsSheet from '../../components/ItemActionsSheet';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', other: '#81F499', group: '#FFB5E8' };
@@ -41,6 +42,7 @@ export default function ExpensesScreen() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [showAssign, setShowAssign] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [actionsItem, setActionsItem] = useState<Expense | null>(null);
   const fetchRef = useRef<() => void>(() => {});
   const tabRef = useRef<Tab>('pending');
 
@@ -167,11 +169,32 @@ export default function ExpensesScreen() {
     ...groups.map(g => ({ id: `group:${g.group_id}`, label: g.name, c: AC.group })),
   ];
 
+  const handleAction = async (op: 'move' | 'copy', target: string) => {
+    if (!actionsItem) return;
+    const id = actionsItem.expense_id;
+    setActionsItem(null);
+    try {
+      const path = op === 'move' ? `/expenses/${id}/move` : `/expenses/${id}/copy`;
+      const method = op === 'move' ? 'PUT' : 'POST';
+      const r = await apiFetch(path, { method, body: JSON.stringify({ assigned_to: target }) });
+      if (r.ok) fetchBoth();
+      else { const e = await r.json(); alert(e.detail || 'Failed'); }
+    } catch { alert('Failed'); }
+  };
+
   const renderExpense = ({ item }: { item: Expense }) => {
     const sel = selectedIds.has(item.expense_id);
     const date = tab === 'updated' && item.updated_at ? fmtD(item.updated_at) : fmtD(item.created_at);
+    const isOwner = item.created_by === user?.user_id;
     return (
-      <TouchableOpacity testID={`expense-item-${item.expense_id}`} style={[st.row, sel && st.rowSel]} onPress={() => tab === 'pending' && toggleSelected(item.expense_id)} activeOpacity={0.6}>
+      <TouchableOpacity
+        testID={`expense-item-${item.expense_id}`}
+        style={[st.row, sel && st.rowSel]}
+        onPress={() => tab === 'pending' && toggleSelected(item.expense_id)}
+        onLongPress={() => { if (isOwner && !item.expense_id.startsWith('tmp_')) setActionsItem(item); }}
+        delayLongPress={400}
+        activeOpacity={0.6}
+      >
         {tab === 'pending' ? (
           <View testID={`expense-checkbox-${item.expense_id}`} style={[st.chk, sel && st.chkOn]}>{sel && <Ionicons name="checkmark" size={12} color="#FFF" />}</View>
         ) : (
@@ -273,6 +296,15 @@ export default function ExpensesScreen() {
             </View>
           </TouchableOpacity>
         </Modal>
+        <ItemActionsSheet
+          visible={actionsItem !== null}
+          onClose={() => setActionsItem(null)}
+          mode="select"
+          groups={groups}
+          currentAssignedTo={actionsItem?.assigned_to}
+          onAction={handleAction}
+          kind="expense"
+        />
       </KeyboardAvoidingView>
     </SafeAreaView>
   );

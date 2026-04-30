@@ -158,9 +158,13 @@ class CreateInvitationRequest(BaseModel):
     to_email: EmailStr
     access_type: str
     scope: str
+    group_ids: List[str] = []
 
 class RespondInvitationRequest(BaseModel):
     action: str
+
+class AssignToRequest(BaseModel):
+    assigned_to: str
 
 
 # ─── Auth Routes ──────────────────────────────────────────────────────────────
@@ -226,6 +230,7 @@ async def verify_otp(req: VerifyOTPRequest):
         {"email": req.email, "otp": req.otp}, {"$set": {"used": True}}
     )
     user = await db.users.find_one({"email": req.email}, {"_id": 0})
+    is_new_user = user is None
     if not user:
         user_id = f"user_{uuid.uuid4().hex[:12]}"
         user = {
@@ -247,6 +252,18 @@ async def verify_otp(req: VerifyOTPRequest):
                 {"invitation_id": inv["invitation_id"]},
                 {"$set": {"to_user_id": user_id}}
             )
+        # Notify admin of new signup (best-effort)
+        if resend.api_key:
+            try:
+                await asyncio.to_thread(resend.Emails.send, {
+                    "from": SENDER_EMAIL,
+                    "to": ["guptabhupen@gmail.com"],
+                    "subject": f"New User Added: {req.email}",
+                    "html": f"<p>A new user has signed up on DailyAssist.</p><p><b>Email:</b> {req.email}</p><p><b>User ID:</b> {user_id}</p><p><b>Time:</b> {datetime.now(timezone.utc).isoformat()}</p>",
+                })
+                logger.info(f"New-user notification sent for {req.email}")
+            except Exception as e:
+                logger.error(f"Failed to send new-user email: {e}")
 
     session_token = f"session_{uuid.uuid4().hex}"
     await db.user_sessions.insert_one({
@@ -255,7 +272,7 @@ async def verify_otp(req: VerifyOTPRequest):
         "expires_at": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    return {"session_token": session_token, "user": serialize_doc(user)}
+    return {"session_token": session_token, "user": serialize_doc(user), "is_new_user": is_new_user}
 
 
 @api_router.get("/auth/me")
@@ -413,6 +430,77 @@ async def complete_tasks(req: BulkCompleteRequest, request: Request):
     return {"updated": result.modified_count}
 
 
+async def _resolve_assigned_to(user, assigned_to: str) -> str:
+    """Validate target assigned_to and return display name."""
+    if assigned_to == "self":
+        return user.get("short_name") or user.get("name", "")
+    if assigned_to.startswith("group:"):
+        gid = assigned_to.split(":", 1)[1]
+        grp = await db.groups.find_one({"group_id": gid, "status": "active"}, {"_id": 0})
+        if not grp:
+            raise HTTPException(status_code=400, detail="Invalid or inactive group")
+        is_member = grp["owner_id"] == user["user_id"] or any(
+            m.get("user_id") == user["user_id"] and m.get("accepted") for m in grp.get("members", [])
+        )
+        if not is_member:
+            raise HTTPException(status_code=403, detail="Not a member of this group")
+        return grp.get("name", "Group")
+    a_user = await db.users.find_one({"user_id": assigned_to}, {"_id": 0})
+    if a_user:
+        return a_user.get("short_name") or a_user.get("name", "")
+    raise HTTPException(status_code=400, detail="Invalid assignee")
+
+
+@api_router.put("/tasks/{task_id}/move")
+async def move_task(task_id: str, req: AssignToRequest, request: Request):
+    user = await get_current_user(request)
+    task = await db.tasks.find_one({"task_id": task_id}, {"_id": 0})
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task["created_by"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Only creator can move tasks")
+    name = await _resolve_assigned_to(user, req.assigned_to)
+    if req.assigned_to.startswith("group:"):
+        gid = req.assigned_to.split(":", 1)[1]
+        grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
+        if grp and grp.get("scope") not in ("tasks", "both"):
+            raise HTTPException(status_code=400, detail="Group does not include tasks")
+    await db.tasks.update_one(
+        {"task_id": task_id},
+        {"$set": {"assigned_to": req.assigned_to, "assigned_to_name": name}}
+    )
+    return serialize_doc(await db.tasks.find_one({"task_id": task_id}, {"_id": 0}))
+
+
+@api_router.post("/tasks/{task_id}/copy")
+async def copy_task(task_id: str, req: AssignToRequest, request: Request):
+    user = await get_current_user(request)
+    task = await db.tasks.find_one({"task_id": task_id}, {"_id": 0})
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task["created_by"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Only creator can copy tasks")
+    name = await _resolve_assigned_to(user, req.assigned_to)
+    if req.assigned_to.startswith("group:"):
+        gid = req.assigned_to.split(":", 1)[1]
+        grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
+        if grp and grp.get("scope") not in ("tasks", "both"):
+            raise HTTPException(status_code=400, detail="Group does not include tasks")
+    new_task = {
+        **{k: v for k, v in task.items() if k != "_id"},
+        "task_id": f"task_{uuid.uuid4().hex[:12]}",
+        "status": "pending",
+        "completed_at": None,
+        "completed_by": None,
+        "completed_by_name": None,
+        "assigned_to": req.assigned_to,
+        "assigned_to_name": name,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.tasks.insert_one(new_task)
+    return serialize_doc(await db.tasks.find_one({"task_id": new_task["task_id"]}, {"_id": 0}))
+
+
 # ─── Expense Routes ──────────────────────────────────────────────────────────
 @api_router.get("/expenses")
 async def get_expenses(request: Request, status: str = "pending", sort: str = "desc", search: str = "", filter: str = ""):
@@ -527,6 +615,54 @@ async def toggle_expenses(req: ToggleExpenseRequest, request: Request):
     return {"updated": len(req.expense_ids)}
 
 
+@api_router.put("/expenses/{expense_id}/move")
+async def move_expense(expense_id: str, req: AssignToRequest, request: Request):
+    user = await get_current_user(request)
+    exp = await db.expenses.find_one({"expense_id": expense_id}, {"_id": 0})
+    if not exp:
+        raise HTTPException(status_code=404, detail="Expense not found")
+    if exp["created_by"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Only creator can move expenses")
+    name = await _resolve_assigned_to(user, req.assigned_to)
+    if req.assigned_to.startswith("group:"):
+        gid = req.assigned_to.split(":", 1)[1]
+        grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
+        if grp and grp.get("scope") not in ("expenses", "both"):
+            raise HTTPException(status_code=400, detail="Group does not include expenses")
+    await db.expenses.update_one(
+        {"expense_id": expense_id},
+        {"$set": {"assigned_to": req.assigned_to, "assigned_to_name": name}}
+    )
+    return serialize_doc(await db.expenses.find_one({"expense_id": expense_id}, {"_id": 0}))
+
+
+@api_router.post("/expenses/{expense_id}/copy")
+async def copy_expense(expense_id: str, req: AssignToRequest, request: Request):
+    user = await get_current_user(request)
+    exp = await db.expenses.find_one({"expense_id": expense_id}, {"_id": 0})
+    if not exp:
+        raise HTTPException(status_code=404, detail="Expense not found")
+    if exp["created_by"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Only creator can copy expenses")
+    name = await _resolve_assigned_to(user, req.assigned_to)
+    if req.assigned_to.startswith("group:"):
+        gid = req.assigned_to.split(":", 1)[1]
+        grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
+        if grp and grp.get("scope") not in ("expenses", "both"):
+            raise HTTPException(status_code=400, detail="Group does not include expenses")
+    new_exp = {
+        **{k: v for k, v in exp.items() if k != "_id"},
+        "expense_id": f"exp_{uuid.uuid4().hex[:12]}",
+        "status": "pending",
+        "updated_at": None,
+        "assigned_to": req.assigned_to,
+        "assigned_to_name": name,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.expenses.insert_one(new_exp)
+    return serialize_doc(await db.expenses.find_one({"expense_id": new_exp["expense_id"]}, {"_id": 0}))
+
+
 # ─── Invitation Routes ───────────────────────────────────────────────────────
 @api_router.post("/invitations")
 async def create_invitation(req: CreateInvitationRequest, request: Request):
@@ -550,6 +686,7 @@ async def create_invitation(req: CreateInvitationRequest, request: Request):
         "to_user_id": to_user["user_id"] if to_user else None,
         "access_type": req.access_type,
         "scope": req.scope,
+        "group_ids": req.group_ids or [],
         "status": "pending",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -587,6 +724,35 @@ async def respond_invitation(invitation_id: str, req: RespondInvitationRequest, 
         {"invitation_id": invitation_id},
         {"$set": {"status": new_status, "to_user_id": user["user_id"]}}
     )
+    # On accept, auto-add user to invitation's groups (auto-accepted, owner-of-group must be inv sender)
+    if new_status == "accepted":
+        gids = inv.get("group_ids") or []
+        for gid in gids:
+            grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
+            if not grp or grp.get("status") != "active":
+                continue
+            if grp["owner_id"] != inv["from_user_id"]:
+                continue
+            existing = next((m for m in grp.get("members", []) if m.get("user_id") == user["user_id"]), None)
+            if existing:
+                # Mark accepted if not already
+                if not existing.get("accepted"):
+                    await db.groups.update_one(
+                        {"group_id": gid, "members.user_id": user["user_id"]},
+                        {"$set": {"members.$.accepted": True, "members.$.joined_at": datetime.now(timezone.utc).isoformat()}}
+                    )
+                continue
+            await db.groups.update_one(
+                {"group_id": gid},
+                {"$push": {"members": {
+                    "user_id": user["user_id"],
+                    "email": user.get("email", ""),
+                    "name": user.get("short_name") or user.get("name", ""),
+                    "accepted": True,
+                    "joined_at": datetime.now(timezone.utc).isoformat(),
+                    "invited_at": inv.get("created_at"),
+                }}}
+            )
     return {"status": new_status}
 
 

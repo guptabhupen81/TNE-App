@@ -11,6 +11,7 @@ import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-g
 import { useOnline } from '../../utils/useOnline';
 import { cacheGet, cacheSet } from '../../utils/cache';
 import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
+import ItemActionsSheet from '../../components/ItemActionsSheet';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', common: '#F2C94C', other: '#81F499', group: '#FFB5E8' };
@@ -44,6 +45,7 @@ export default function TasksScreen() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [showAssign, setShowAssign] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [actionsItem, setActionsItem] = useState<Task | null>(null);
   const fetchRef = useRef<() => void>(() => {});
   const tabRef = useRef<Tab>('pending');
 
@@ -166,16 +168,36 @@ export default function TasksScreen() {
   const isLoading = tasks === null;
   const filterItems = [
     { id: 'self', label: 'Self', c: AC.self },
-    { id: 'common', label: 'Common', c: AC.common },
     ...connections.map(c => ({ id: c.user_id, label: c.name || c.email, c: AC.other })),
     ...groups.map(g => ({ id: `group:${g.group_id}`, label: g.name, c: AC.group })),
   ];
 
+  const handleAction = async (op: 'move' | 'copy', target: string) => {
+    if (!actionsItem) return;
+    const id = actionsItem.task_id;
+    setActionsItem(null);
+    try {
+      const path = op === 'move' ? `/tasks/${id}/move` : `/tasks/${id}/copy`;
+      const method = op === 'move' ? 'PUT' : 'POST';
+      const r = await apiFetch(path, { method, body: JSON.stringify({ assigned_to: target }) });
+      if (r.ok) fetchBoth();
+      else { const e = await r.json(); alert(e.detail || 'Failed'); }
+    } catch { alert('Failed'); }
+  };
+
   const renderTask = ({ item }: { item: Task }) => {
     const sel = selectedIds.has(item.task_id);
     const date = tab === 'completed' && item.completed_at ? fmtD(item.completed_at) : fmtD(item.created_at);
+    const isOwner = item.created_by === user?.user_id;
     return (
-      <TouchableOpacity testID={`task-item-${item.task_id}`} style={[st.row, sel && st.rowSel]} onPress={() => tab === 'pending' && toggleSelect(item.task_id)} activeOpacity={0.6}>
+      <TouchableOpacity
+        testID={`task-item-${item.task_id}`}
+        style={[st.row, sel && st.rowSel]}
+        onPress={() => tab === 'pending' && toggleSelect(item.task_id)}
+        onLongPress={() => { if (isOwner && !item.task_id.startsWith('tmp_')) setActionsItem(item); }}
+        delayLongPress={400}
+        activeOpacity={0.6}
+      >
         {tab === 'pending' ? (
           <View testID={`task-checkbox-${item.task_id}`} style={[st.chk, sel && st.chkOn]}>{sel && <Ionicons name="checkmark" size={12} color="#FFF" />}</View>
         ) : (
@@ -268,7 +290,6 @@ export default function TasksScreen() {
                 {id:'self',label:'Self'},
                 ...connections.map(c=>({id:c.user_id,label:c.name||c.email})),
                 ...groups.map(g=>({id:`group:${g.group_id}`,label:`${g.name} (group)`})),
-                {id:'common',label:'Common'},
               ].map(o=>(
                 <TouchableOpacity key={o.id} testID={`assign-option-${o.id}`} style={[st.modalOpt, assignedTo===o.id && st.modalOptOn]} onPress={()=>{setAndPersistAssign(o.id);setShowAssign(false);}}>
                   <View style={st.modalOptLeft}><View style={[st.legendDot,{backgroundColor:gc(o.id)}]} /><Text style={st.modalOptText}>{o.label}</Text></View>
@@ -278,6 +299,15 @@ export default function TasksScreen() {
             </View>
           </TouchableOpacity>
         </Modal>
+        <ItemActionsSheet
+          visible={actionsItem !== null}
+          onClose={() => setActionsItem(null)}
+          mode="select"
+          groups={groups}
+          currentAssignedTo={actionsItem?.assigned_to}
+          onAction={handleAction}
+          kind="task"
+        />
       </KeyboardAvoidingView>
     </SafeAreaView>
   );

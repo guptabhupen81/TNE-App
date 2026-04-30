@@ -206,10 +206,46 @@ frontend:
           agent: "main"
           comment: "Added /groups/active fetch. Active groups appear as pink-dot filter chips and in assign modal as 'Name (group)'. Inactive groups excluded."
 
+  - task: "Move/Copy task and expense (creator-only, group scope validation)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: true
+          agent: "testing"
+          comment: "All 18 assertions PASS. PUT /api/tasks/{id}/move and POST /api/tasks/{id}/copy verified: non-creator → 403; move to active group(scope=tasks) succeeds and keeps same task_id with updated assigned_to/assigned_to_name; move to group(scope=expenses) → 400 'Group does not include tasks'; move to inactive group → 400 'Invalid or inactive group'; copy creates new task_id, status='pending', completed_at=None; copy to group where creator isn't accepted member → 403. Expense move/copy at /api/expenses/{id}/move|copy mirror the same behavior with scope='expenses' validation. Same expense_id retained on move; new expense_id on copy with status='pending'."
+
+  - task: "Invitation with group_ids — auto-add invitee to groups on accept"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: true
+          agent: "testing"
+          comment: "All 10 assertions PASS. POST /api/invitations now accepts optional group_ids[]; stored on the invitation. On PUT /api/invitations/{id}/respond {action:'accept'}, invitee is auto-added with accepted=True to each group_id that is owned by the inviter and active. Verified: A invites B with group_ids=[G1, G2(active, A-owned), G3(inactive, A-owned), G4(active, owned by C)]; after B accepts, B is in G1 and G2 with accepted=True; G3 and G4 are silently skipped (B not added). B's GET /groups joined and GET /groups/active correctly include only G1+G2. Inviting without group_ids still works (regression)."
+
+  - task: "First-login email notification + is_new_user response field"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+        - working: true
+          agent: "testing"
+          comment: "PASS. POST /api/auth/verify-otp returns is_new_user=true on the first verification for an email and is_new_user=false on subsequent logins. Backend log shows 'New-user notification sent for <email>' line on first login (the admin-notification email goes to guptabhupen@gmail.com which is the Resend-allowed recipient, so even when the OTP email to the user fails domain-restriction, the new-user admin email succeeds and the success log line is emitted). Confirmed in /var/log/supervisor/backend.err.log."
+
 metadata:
   created_by: "main_agent"
-  version: "1.1"
-  test_sequence: 1
+  version: "1.2"
+  test_sequence: 2
   run_ui: false
 
 test_plan:
@@ -227,6 +263,9 @@ agent_communication:
       message: "Retest of the inactive-group visibility fix PASSED: 66/66 assertions green. After owner A discontinues group G, both owner A and accepted member B still see the group-assigned tasks in GET /api/tasks and group-assigned expenses in GET /api/expenses. /api/groups/active correctly omits G for both users; GET /api/groups still returns it with status=inactive. filter=group:{inactive_gid} also continues to return items for B. Full sanity regression for active-group items, filter=group:{id}, RBAC (non-owner add/remove/discontinue/edit = 403, owner-cannot-add-non-connection = 400, owner-cannot-leave = 400), reject/leave/remove flows, blob-based backup create+restore (+short-password/wrong-password/corrupted-blob), auth, invitations, preferences, tasks/expenses CRUD+toggle — all green. No outstanding backend issues."
     - agent: "testing"
       message: "BLOCKED: OTP banner + offline-first smoke test could not complete. Expo dev server is in a continuous restart loop because the ngrok tunnel keeps failing (`/var/log/supervisor/expo.err.log` shows repeated `CommandError: ngrok tunnel took too long to connect.` and `TypeError: Cannot read properties of undefined (reading 'body')` — points at https://status.ngrok.com/). During short windows when port 3000 serves, the email screen renders with correct testIDs (`email-input`, `continue-button`) but subsequent clicks time out as supervisor cycles `expo` again. Code review confirms all required UI bits exist and look correct: yellow dev-OTP banner with 'Email delivery unavailable. Use this code:' + `testID=dev-otp` 6-digit + `testID=dev-otp-fill` Use button (verify-otp.tsx L70-81); `testID=offline-banner` red/yellow banner with 'Offline · N pending' / 'N pending sync…' messaging (tasks.tsx L195-200); `_pending` cloud-upload icon (L186); `testID=task-input` + `testID=task-send-button` (NOT `task-send` — review-request testID is wrong); `testID=complete-selected-button` (NOT `complete-tasks-btn`); `testID=offline-banner-exp` for expenses. Recommend: (a) main agent / infra to switch supervisor expo command from `--tunnel` to local-only or fix ngrok auth so dev server stays up so smoke can run; (b) update review-request testIDs to match (`task-send-button`, `complete-selected-button`). I have NOT been able to validate runtime behaviour (banner appearing on offline, queue drain, optimistic complete, completed-tab post-sync). Once expo is stable, rerun the supplied smoke; the implementation is structurally correct based on code review."
+
+    - agent: "testing"
+      message: "Review-request retest PASSED 52/52 (backend_test_review.py). New endpoints all green: (1) PUT/POST /api/tasks/{id}/move|copy and /api/expenses/{id}/move|copy — creator-only enforcement (403 for non-creator), group scope validation (400 when scope mismatches tasks/expenses), inactive group rejection (400), creator-must-be-accepted-member rule (403), copy correctly resets to status='pending' with completed_at=null/updated_at=null and a fresh task_id/expense_id. (2) Invitation group_ids — POST /api/invitations stores group_ids; PUT /api/invitations/{id}/respond {action:'accept'} auto-adds invitee with accepted=True to each group owned by the inviter and active; groups owned by another user or inactive are silently skipped. Verified with G1,G2 (active, A-owned), G3 (inactive, A-owned), G4 (active, C-owned) — B ends up only in G1+G2. (3) is_new_user=true on first verify-otp, false on second; 'New-user notification sent for <email>' log line emitted on first signup (admin email recipient guptabhupen@gmail.com is Resend-allowed so this send succeeds even when OTP to test user fails domain restriction). (4) Regression — tasks CRUD, expenses CRUD (with required 'amount purpose' format), groups CRUD (create/list/update/discontinue), backup create (blob/size_kb/task_count/expense_count/created_at) + restore (200 with correct counts) + wrong password (400) all green. No issues found."
 
     - agent: "testing"
       message: "Groups tab frontend smoke test on mobile 390x844 web preview: steps 1-6 PASS, bonus items PASS. 1) Groups screen renders with 'Groups' title + '+ New' (create-group-btn). 2) Create Group modal shows group-name-input, group-access-full/view, group-scope-tasks/expenses/both, and correct empty-state 'No invitees yet. Invite someone from Profile first.' for the fresh account. 3) 'Smoke Group' + Full + Both + Create successfully creates the group (backend 200). 4) Row appears under 'My Groups' with testID=group-grp_85f88797d50a. 5) Detail modal shows 'Smoke Group', 'Owner · Full Access · Tasks & Expenses', 'Members (0)'. 6) detail-close dismisses the modal. Bonus: tab nav Tasks→Expenses→Profile→Groups no crashes; Tasks quick-add ('Buy milk') works. LIMITATION on steps 7-8 (NOT a product bug): react-native-web's Alert.alert() degrades to window.alert() and does NOT invoke button onPress callbacks, so the 'Discontinue Group' destructive-button confirm cannot be triggered through the web UI. We verified discontinue-btn renders and handles the tap without errors, and a direct PUT /api/groups/{id}/discontinue returns 200. The 'Inactive Groups' section / Inactive badge / strikethrough rendering was not observable within the test window because Groups screen re-fetches only on mount, AppState=active, or 20s interval. Mark Groups tab as working: true; suggest validating 7/8 on a real device or by wrapping Alert with a web-compatible confirm before shipping. No console errors, no red screen."
