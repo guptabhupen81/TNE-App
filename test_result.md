@@ -222,6 +222,34 @@ frontend:
     implemented: true
     working: true
     file: "backend/server.py"
+
+
+backend_v2_changes:
+  - task: "Move/Copy tasks/expenses + invitation group_ids + first-login admin email"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: true
+          agent: "testing"
+          comment: "52/52 PASS. New endpoints PUT|POST /api/tasks|expenses/{id}/move|copy (owner-only 403, group-scope/inactive 400, copy resets status & ids). /api/invitations accepts group_ids[]; on accept, invitee added with accepted=True to inviter-owned active groups (others silently skipped). is_new_user flag returned; admin-notification email to guptabhupen@gmail.com sent on first verify-otp. Regression: tasks/expenses/groups/backup CRUD all green."
+
+frontend_v2_changes:
+  - task: "Common option removed, long-press Move/Copy, invite group multi-select, first-time Tour"
+    implemented: true
+    working: "NA"
+    file: "frontend/app/(tabs)/tasks.tsx, expenses.tsx, profile.tsx, _layout.tsx, components/Tour.tsx, components/ItemActionsSheet.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Removed Common chip from filter + assign dropdown (existing common items still visible per backend rules). Added long-press handler on task/expense rows (creator-only) opening ItemActionsSheet with Move/Copy → group picker. Profile invite gets optional pink group chips multi-select (from owner's active groups). Tour overlay (5 steps + Skip) wired into (tabs)/_layout.tsx, tracked via AsyncStorage tour_seen_v1. Manually verified Tour renders on first login post verify-otp."
+
     stuck_count: 0
     priority: "high"
     needs_retesting: false
