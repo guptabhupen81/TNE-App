@@ -12,6 +12,7 @@ import { useOnline } from '../../utils/useOnline';
 import { cacheGet, cacheSet } from '../../utils/cache';
 import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
 import ItemActionsSheet from '../../components/ItemActionsSheet';
+import FilterBar from '../../components/FilterBar';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', other: '#81F499', group: '#FFB5E8' };
@@ -230,19 +231,12 @@ export default function ExpensesScreen() {
           <TextInput testID="expense-search-input" style={st.searchInput} placeholder="Search expenses..." placeholderTextColor={C.muted} value={searchQuery} onChangeText={setSearchQuery} />
           {searchQuery ? <TouchableOpacity testID="expense-search-clear" onPress={() => setSearchQuery('')}><Ionicons name="close-circle" size={18} color={C.muted} /></TouchableOpacity> : null}
         </View>
-        <View style={st.legend}>
-          {filterItems.map(f => (
-            <TouchableOpacity key={f.id} testID={`expense-filter-${f.id}`} style={[st.legendItem, filterBy === f.id && st.legendItemOn]} onPress={() => toggleFilter(f.id)}>
-              <View style={[st.legendDot, { backgroundColor: f.c }]} />
-              <Text style={[st.legendLabel, filterBy === f.id && st.legendLabelOn]}>{f.label}</Text>
-            </TouchableOpacity>
-          ))}
-          {filterBy !== 'all' && (
-            <TouchableOpacity testID="expense-filter-clear" onPress={() => setFilterBy('all')} style={st.clearFilter}>
-              <Ionicons name="close" size={14} color={C.muted} />
-            </TouchableOpacity>
-          )}
-        </View>
+        <FilterBar
+          storageKey="expense_filter_mru"
+          items={filterItems}
+          value={filterBy}
+          onChange={setFilterBy}
+        />
         <View style={st.tabRow}>
           {(['pending','updated'] as Tab[]).map(t => {
             const count = t === 'pending' && cache.pending ? cache.pending.length : 0;

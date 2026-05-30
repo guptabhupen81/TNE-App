@@ -12,12 +12,13 @@ import { useOnline } from '../../utils/useOnline';
 import { cacheGet, cacheSet } from '../../utils/cache';
 import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
 import ItemActionsSheet from '../../components/ItemActionsSheet';
+import FilterBar from '../../components/FilterBar';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
-const AC = { self: '#BDB2FF', common: '#F2C94C', other: '#81F499', group: '#FFB5E8' };
+const AC = { self: '#BDB2FF', other: '#81F499', group: '#FFB5E8' };
 const MO = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const fmtD = (d: string) => { const t = new Date(d); return `${String(t.getDate()).padStart(2,'0')}-${MO[t.getMonth()]}`; };
-const gc = (a: string) => a === 'self' ? AC.self : a === 'common' ? AC.common : a.startsWith('group:') ? AC.group : AC.other;
+const gc = (a: string) => a === 'self' ? AC.self : a.startsWith('group:') ? AC.group : AC.other;
 
 interface Task { task_id: string; text: string; status: string; created_by: string; created_by_name: string; assigned_to: string; assigned_to_name: string; created_at: string; completed_at: string | null; completed_by_name: string | null; _pending?: boolean; }
 interface Conn { user_id: string; name: string; email: string; scope: string; }
@@ -158,7 +159,6 @@ export default function TasksScreen() {
   const toggleSelect = (id: string) => setSelectedIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const getLabel = () => {
     if (assignedTo === 'self') return 'Self';
-    if (assignedTo === 'common') return 'Common';
     if (assignedTo.startsWith('group:')) return groups.find(g => `group:${g.group_id}` === assignedTo)?.name || 'Group';
     return connections.find(c => c.user_id === assignedTo)?.name || 'Self';
   };
@@ -232,20 +232,13 @@ export default function TasksScreen() {
           <TextInput testID="task-search-input" style={st.searchInput} placeholder="Search tasks..." placeholderTextColor={C.muted} value={searchQuery} onChangeText={setSearchQuery} />
           {searchQuery ? <TouchableOpacity testID="task-search-clear" onPress={() => setSearchQuery('')}><Ionicons name="close-circle" size={18} color={C.muted} /></TouchableOpacity> : null}
         </View>
-        {/* Legend-as-filter row */}
-        <View style={st.legend}>
-          {filterItems.map(f => (
-            <TouchableOpacity key={f.id} testID={`filter-${f.id}`} style={[st.legendItem, filterBy === f.id && st.legendItemOn]} onPress={() => toggleFilter(f.id)}>
-              <View style={[st.legendDot, { backgroundColor: f.c }]} />
-              <Text style={[st.legendLabel, filterBy === f.id && st.legendLabelOn]}>{f.label}</Text>
-            </TouchableOpacity>
-          ))}
-          {filterBy !== 'all' && (
-            <TouchableOpacity testID="filter-clear" onPress={() => setFilterBy('all')} style={st.clearFilter}>
-              <Ionicons name="close" size={14} color={C.muted} />
-            </TouchableOpacity>
-          )}
-        </View>
+        {/* Filter bar with MRU + funnel popup */}
+        <FilterBar
+          storageKey="task_filter_mru"
+          items={filterItems}
+          value={filterBy}
+          onChange={setFilterBy}
+        />
         <View style={st.tabRow}>
           {(['pending','completed'] as Tab[]).map(t => {
             const count = t === 'pending' && cache.pending ? cache.pending.length : 0;
