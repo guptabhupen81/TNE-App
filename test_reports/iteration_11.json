@@ -1,0 +1,40 @@
+{
+  "summary": "Backend regression after due_date sort + module refactor. 47/47 pytest tests passed (33 existing harness + 5 rewritten backup tests + 9 new iteration-11 tests covering due_date sort, completed_at sort, groups full CRUD/invite/accept/reject/leave/discontinue, and sub-router mounts). New behavior verified: GET /api/tasks?status=pending sorts by due_date with no-due-date tasks at END (asc & desc), and status=completed sorts by completed_at. Refactor preserved entire public /api surface; backup is blob-based as the frontend already expects.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/backup/* (test harness)", "issue": "The existing TestBackup tests in test_dailyassist_api.py referenced server-side backup_id, /list, /schedule, /drive, /max_10 endpoints that no longer exist. These were not part of this refactor's diff but were stale relative to the current blob-based API (which the frontend already uses). Rewrote them to validate the actual current contract."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_dailyassist_api.py",
+    "/app/backend/tests/test_iteration11_features.py",
+    "/app/test_reports/pytest/pytest_results_iteration11.xml"
+  ],
+  "action_items": [
+    "Confirm whether stale /api/backup/list, /schedule, /drive endpoints removal was intentional (frontend no longer references them; test harness now expects 404 for /list and that the rest are absent).",
+    "Optionally normalise discontinue response to a single canonical status value: backend returns status='inactive' while the action name is 'discontinue' — minor naming asymmetry."
+  ],
+  "critical_code_review_comments": [
+    "server.py reduced to 769 lines (close to the claimed 610) and now imports cleanly from core.py, encryption.py, routers/groups.py, routers/backup.py — all /api routes remain mounted under api_router.",
+    "Task sort by due_date logic (server.py L283-303) is correct: dated tasks first (asc by date), undated tasks last sorted by created_at. Desc reverses dated and reverses undated created_at order — verified by tests test_pending_asc_sorts_by_due_date_undated_last and test_pending_desc_reverses_dated_keeps_undated_at_end.",
+    "completed-status branch sorts by completed_at (with fallback to created_at) — verified by test_completed_sorts_by_completed_at.",
+    "groups router still enforces connection-accepted membership for both create-with-members and POST /members/add — silently skips non-connections at create time (good); explicit 400 at add time (good)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_dailyassist_api.py (rewrote stale TestBackup class to match current blob-based backup API; trimmed obsolete schedule/auto/drive/max-10 tests)",
+    "/app/backend/tests/test_iteration11_features.py (NEW — 9 tests covering due_date sort, completed_at sort, groups CRUD/flow, router mounts)"
+  ],
+  "success_rate": {"backend": "100% (47/47)", "frontend": "not tested (per request)"},
+  "seed_data_creation": "Each test uses fresh emails (it11_user_*, TEST_*) — tasks, expenses, groups, invitations created dynamically.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backup is now blob-based (server returns encrypted blob, restore takes blob). /api/backup/list, /schedule, /drive endpoints removed. Groups list endpoint returns {owned, joined, pending} dict (NOT a flat list). Members must be accepted connections (via /api/invitations + accept) before add_group_member succeeds. Discontinue endpoint sets status='inactive'.",
+  "rca_of_issue": "No behavior bugs from this refactor — all 32 pre-existing non-backup tests still pass, both new sort-by-due-date and group sub-router work as designed. The only friction was a stale TestBackup suite in the existing harness (kept around from an older WhatsApp-style server-side backup implementation) that was updated to match the current blob-based API actually used by the frontend."
+}

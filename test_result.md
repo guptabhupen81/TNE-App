@@ -272,12 +272,14 @@ frontend_v2_changes:
 
 metadata:
   created_by: "main_agent"
-  version: "1.2"
-  test_sequence: 2
+  version: "1.3"
+  test_sequence: 3
   run_ui: false
 
 test_plan:
-  current_focus: []
+  current_focus:
+    - "Tasks: due-date based sort, Today/Tomorrow/Overdue labels, Latest/Oldest sort"
+    - "Backend refactor: groups + backup moved to routers/, helpers moved to core.py + encryption.py"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"

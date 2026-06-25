@@ -225,7 +225,7 @@ export default function ExpensesScreen() {
           <Text style={st.title}>Expenses</Text>
           <TouchableOpacity testID="expense-sort-button" onPress={changeSortOrder} style={st.sortBtn}>
             <Ionicons name={sortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} size={16} color={C.text} />
-            <Text style={st.sortText}>{sortOrder === 'asc' ? 'Oldest' : 'Newest'}</Text>
+            <Text style={st.sortText}>{sortOrder === 'asc' ? 'Oldest' : 'Latest'}</Text>
           </TouchableOpacity>
         </View>
         <View style={st.searchWrap}>

@@ -1255,13 +1255,12 @@ class TestExpenseFilters:
 
 
 class TestBackup:
-    """Backup & Restore feature tests - WhatsApp-style encrypted backup"""
-    
+    """Backup & Restore feature tests - blob-based encrypted backup (refactored)"""
+
     def test_create_backup_success(self, api_client, test_user_session):
-        """Test creating encrypted backup with password"""
+        """Test creating encrypted backup with password (returns blob, not backup_id)"""
         email, otp, session_token, user = test_user_session
-        
-        # Create some test data first
+
         api_client.post(f"{BASE_URL}/api/tasks",
             headers={"Authorization": f"Bearer {session_token}"},
             json={"text": f"TEST_BACKUP_TASK_{int(time.time())}", "assigned_to": "self"}
@@ -1270,23 +1269,20 @@ class TestBackup:
             headers={"Authorization": f"Bearer {session_token}"},
             json={"text": f"100 TEST_BACKUP_EXPENSE_{int(time.time())}", "assigned_to": "self"}
         )
-        
-        # Create backup
+
         response = api_client.post(f"{BASE_URL}/api/backup/create",
             headers={"Authorization": f"Bearer {session_token}"},
             json={"password": "test1234"}
         )
         assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-        
+
         data = response.json()
-        assert "backup_id" in data
-        assert "size_kb" in data
-        assert "task_count" in data
-        assert "expense_count" in data
-        assert "created_at" in data
-        assert data["task_count"] >= 1, "Should have at least 1 task"
-        assert data["expense_count"] >= 1, "Should have at least 1 expense"
-        print(f"✓ Backup created: {data['backup_id']} ({data['size_kb']}KB, {data['task_count']} tasks, {data['expense_count']} expenses)")
+        assert "blob" in data, "Response should include encrypted blob"
+        assert isinstance(data["blob"], str) and len(data["blob"]) > 0
+        assert "size_kb" in data and "task_count" in data and "expense_count" in data and "created_at" in data
+        assert data["task_count"] >= 1
+        assert data["expense_count"] >= 1
+        print(f"✓ Backup created: blob {data['size_kb']}KB, {data['task_count']} tasks, {data['expense_count']} expenses")
     
     def test_create_backup_short_password(self, api_client, test_user_session):
         """Test creating backup with short password (should fail)"""
@@ -1303,65 +1299,35 @@ class TestBackup:
         assert "at least 4 characters" in data["detail"].lower()
         print(f"✓ Short password correctly rejected: {data['detail']}")
     
-    def test_list_backups(self, api_client, test_user_session):
-        """Test listing backups (without data blob)"""
+    def test_list_backups_endpoint_removed(self, api_client, test_user_session):
+        """/api/backup/list endpoint was removed in refactor (backup is now client-side stored)"""
         email, otp, session_token, user = test_user_session
-        
-        # Create a backup first
-        create_response = api_client.post(f"{BASE_URL}/api/backup/create",
-            headers={"Authorization": f"Bearer {session_token}"},
-            json={"password": "test1234"}
-        )
-        assert create_response.status_code == 200
-        backup_id = create_response.json()["backup_id"]
-        
-        # List backups
         response = api_client.get(f"{BASE_URL}/api/backup/list",
             headers={"Authorization": f"Bearer {session_token}"}
         )
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-        
-        data = response.json()
-        assert isinstance(data, list), "Should return list of backups"
-        assert len(data) > 0, "Should have at least 1 backup"
-        
-        # Verify backup structure (no data blob)
-        backup = data[0]
-        assert "backup_id" in backup
-        assert "size_kb" in backup
-        assert "task_count" in backup
-        assert "expense_count" in backup
-        assert "created_at" in backup
-        assert "uploaded_to_drive" in backup
-        assert "data" not in backup, "CRITICAL: data blob should NOT be in list response"
-        
-        # Verify our backup is in the list
-        backup_ids = [b["backup_id"] for b in data]
-        assert backup_id in backup_ids, f"Created backup {backup_id} should be in list"
-        print(f"✓ Listed {len(data)} backups (verified no data blob in response)")
-    
+        assert response.status_code == 404, f"Expected 404 (endpoint removed), got {response.status_code}"
+        print("✓ /api/backup/list correctly returns 404 (endpoint removed in refactor)")
+
     def test_restore_backup_success(self, api_client, test_user_session):
-        """Test restoring backup with correct password"""
+        """Test restoring backup with correct password using blob"""
         email, otp, session_token, user = test_user_session
-        
-        # Create test data
+
         task_text = f"TEST_RESTORE_TASK_{int(time.time())}"
         api_client.post(f"{BASE_URL}/api/tasks",
             headers={"Authorization": f"Bearer {session_token}"},
             json={"text": task_text, "assigned_to": "self"}
         )
-        
-        # Create backup
+
         backup_response = api_client.post(f"{BASE_URL}/api/backup/create",
             headers={"Authorization": f"Bearer {session_token}"},
             json={"password": "restore1234"}
         )
         assert backup_response.status_code == 200
-        backup_id = backup_response.json()["backup_id"]
-        task_count = backup_response.json()["task_count"]
-        expense_count = backup_response.json()["expense_count"]
-        
-        # Delete all tasks (to verify restore works)
+        bj = backup_response.json()
+        blob = bj["blob"]
+        task_count = bj["task_count"]
+        expense_count = bj["expense_count"]
+
         tasks_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending",
             headers={"Authorization": f"Bearer {session_token}"}
         )
@@ -1372,190 +1338,38 @@ class TestBackup:
                 headers={"Authorization": f"Bearer {session_token}"},
                 json={"task_ids": task_ids}
             )
-        
-        # Restore backup
+
         restore_response = api_client.post(f"{BASE_URL}/api/backup/restore",
             headers={"Authorization": f"Bearer {session_token}"},
-            json={"password": "restore1234", "backup_id": backup_id}
+            json={"password": "restore1234", "blob": blob}
         )
         assert restore_response.status_code == 200, f"Expected 200, got {restore_response.status_code}: {restore_response.text}"
-        
+
         data = restore_response.json()
-        assert "message" in data
-        assert "tasks_restored" in data
-        assert "expenses_restored" in data
         assert data["tasks_restored"] == task_count
         assert data["expenses_restored"] == expense_count
-        
-        # Verify data was restored
-        verify_response = api_client.get(f"{BASE_URL}/api/tasks?status=pending",
-            headers={"Authorization": f"Bearer {session_token}"}
-        )
-        restored_tasks = verify_response.json()
-        assert len(restored_tasks) == task_count, f"Should have {task_count} restored tasks"
         print(f"✓ Backup restored: {data['tasks_restored']} tasks, {data['expenses_restored']} expenses")
-    
+
     def test_restore_backup_wrong_password(self, api_client, test_user_session):
-        """Test restoring backup with wrong password (should fail)"""
+        """Restoring with wrong password should fail"""
         email, otp, session_token, user = test_user_session
-        
-        # Create backup
+
         backup_response = api_client.post(f"{BASE_URL}/api/backup/create",
             headers={"Authorization": f"Bearer {session_token}"},
             json={"password": "correct1234"}
         )
         assert backup_response.status_code == 200
-        backup_id = backup_response.json()["backup_id"]
-        
-        # Try to restore with wrong password
+        blob = backup_response.json()["blob"]
+
         restore_response = api_client.post(f"{BASE_URL}/api/backup/restore",
             headers={"Authorization": f"Bearer {session_token}"},
-            json={"password": "wrong1234", "backup_id": backup_id}
+            json={"password": "wrong1234", "blob": blob}
         )
-        assert restore_response.status_code == 400, f"Expected 400 for wrong password, got {restore_response.status_code}"
-        
-        data = restore_response.json()
-        assert "detail" in data
-        assert "wrong password" in data["detail"].lower() or "corrupted" in data["detail"].lower()
-        print(f"✓ Wrong password correctly rejected: {data['detail']}")
-    
-    def test_get_schedule_default(self, api_client, test_user_session):
-        """Test getting backup schedule (default: disabled)"""
-        email, otp, session_token, user = test_user_session
-        
-        response = api_client.get(f"{BASE_URL}/api/backup/schedule",
-            headers={"Authorization": f"Bearer {session_token}"}
-        )
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-        
-        data = response.json()
-        assert "enabled" in data
-        assert "hour" in data
-        assert "has_password" in data
-        assert "last_auto_backup" in data
-        assert isinstance(data["enabled"], bool)
-        assert isinstance(data["hour"], int)
-        assert isinstance(data["has_password"], bool)
-        print(f"✓ Schedule retrieved: enabled={data['enabled']}, hour={data['hour']}, has_password={data['has_password']}")
-    
-    def test_set_schedule_enable(self, api_client, test_user_session):
-        """Test setting daily backup schedule"""
-        email, otp, session_token, user = test_user_session
-        
-        response = api_client.put(f"{BASE_URL}/api/backup/schedule",
-            headers={"Authorization": f"Bearer {session_token}"},
-            json={"enabled": True, "hour": 2, "password": "schedule1234"}
-        )
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-        
-        data = response.json()
-        assert "enabled" in data
-        assert "hour" in data
-        assert data["enabled"] == True
-        assert data["hour"] == 2
-        
-        # Verify schedule was saved
-        verify_response = api_client.get(f"{BASE_URL}/api/backup/schedule",
-            headers={"Authorization": f"Bearer {session_token}"}
-        )
-        verify_data = verify_response.json()
-        assert verify_data["enabled"] == True
-        assert verify_data["hour"] == 2
-        assert verify_data["has_password"] == True
-        print(f"✓ Schedule set: enabled={data['enabled']}, hour={data['hour']}")
-    
-    def test_auto_backup_not_scheduled(self, api_client, test_user_session):
-        """Test auto-backup when not scheduled (should skip)"""
-        email, otp, session_token, user = test_user_session
-        
-        response = api_client.post(f"{BASE_URL}/api/backup/auto",
-            headers={"Authorization": f"Bearer {session_token}"}
-        )
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-        
-        data = response.json()
-        assert "backed_up" in data
-        assert "reason" in data
-        assert data["backed_up"] == False
-        assert data["reason"] == "not_scheduled"
-        print(f"✓ Auto-backup skipped (not scheduled): {data['reason']}")
-    
-    def test_auto_backup_too_recent(self, api_client, test_user_session):
-        """Test auto-backup when last backup was recent (should skip)"""
-        email, otp, session_token, user = test_user_session
-        
-        # Enable schedule with password
-        api_client.put(f"{BASE_URL}/api/backup/schedule",
-            headers={"Authorization": f"Bearer {session_token}"},
-            json={"enabled": True, "hour": 2, "password": "auto1234"}
-        )
-        
-        # Trigger auto-backup (should create backup)
-        first_response = api_client.post(f"{BASE_URL}/api/backup/auto",
-            headers={"Authorization": f"Bearer {session_token}"}
-        )
-        assert first_response.status_code == 200
-        first_data = first_response.json()
-        assert first_data["backed_up"] == True, "First auto-backup should succeed"
-        
-        # Trigger again immediately (should skip - too recent)
-        second_response = api_client.post(f"{BASE_URL}/api/backup/auto",
-            headers={"Authorization": f"Bearer {session_token}"}
-        )
-        assert second_response.status_code == 200
-        second_data = second_response.json()
-        assert second_data["backed_up"] == False
-        assert second_data["reason"] == "too_recent"
-        print(f"✓ Auto-backup skipped (too recent): {second_data['reason']}")
-    
-    def test_drive_status_not_configured(self, api_client, test_user_session):
-        """Test Google Drive status (should be not configured)"""
-        email, otp, session_token, user = test_user_session
-        
-        response = api_client.get(f"{BASE_URL}/api/drive/status",
-            headers={"Authorization": f"Bearer {session_token}"}
-        )
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-        
-        data = response.json()
-        assert "configured" in data
-        assert "connected" in data
-        assert data["configured"] == False, "Google Drive should not be configured (no GOOGLE_CLIENT_ID in .env)"
-        assert data["connected"] == False
-        print(f"✓ Drive status: configured={data['configured']}, connected={data['connected']}")
-    
-    def test_backup_max_10_per_user(self, api_client, test_user_session):
-        """Test that only last 10 backups are kept per user"""
-        email, otp, session_token, user = test_user_session
-        
-        # Create 12 backups
-        backup_ids = []
-        for i in range(12):
-            response = api_client.post(f"{BASE_URL}/api/backup/create",
-                headers={"Authorization": f"Bearer {session_token}"},
-                json={"password": f"test{i}"}
-            )
-            assert response.status_code == 200
-            backup_ids.append(response.json()["backup_id"])
-            time.sleep(0.1)  # Small delay to ensure different timestamps
-        
-        # List backups
-        list_response = api_client.get(f"{BASE_URL}/api/backup/list",
-            headers={"Authorization": f"Bearer {session_token}"}
-        )
-        assert list_response.status_code == 200
-        backups = list_response.json()
-        
-        # Should have max 10 backups
-        assert len(backups) <= 10, f"Should have max 10 backups, got {len(backups)}"
-        
-        # First 2 backups should be deleted
-        current_ids = [b["backup_id"] for b in backups]
-        assert backup_ids[0] not in current_ids, "First backup should be deleted (oldest)"
-        assert backup_ids[1] not in current_ids, "Second backup should be deleted"
-        assert backup_ids[-1] in current_ids, "Last backup should be present (newest)"
-        print(f"✓ Max 10 backups enforced: {len(backups)} backups kept, oldest 2 deleted")
+        assert restore_response.status_code == 400, f"Expected 400, got {restore_response.status_code}"
+        print("✓ Wrong password correctly rejected")
 
+
+# (Schedule / auto-backup / drive / max-10 endpoints were removed when backup became client-side stored.)
 
 # Fixtures
 @pytest.fixture

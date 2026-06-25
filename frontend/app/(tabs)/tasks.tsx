@@ -13,7 +13,7 @@ import { cacheGet, cacheSet } from '../../utils/cache';
 import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
 import ItemActionsSheet from '../../components/ItemActionsSheet';
 import FilterBar from '../../components/FilterBar';
-import DueDatePicker, { dueDateLabel } from '../../components/DueDatePicker';
+import DueDatePicker, { dueDateLabel, isOverdue as isDueOverdue } from '../../components/DueDatePicker';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', other: '#81F499', group: '#FFB5E8' };
@@ -211,7 +211,7 @@ export default function TasksScreen() {
       : (item.due_date ? dueDateLabel(item.due_date) : fmtD(item.created_at));
     const isOwner = item.created_by === user?.user_id;
     // Highlight overdue: pending + due_date < today
-    const isOverdue = tab === 'pending' && !!item.due_date && new Date(item.due_date) < new Date(new Date().setHours(0,0,0,0));
+    const isOverdue = tab === 'pending' && isDueOverdue(item.due_date);
     return (
       <TouchableOpacity
         testID={`task-item-${item.task_id}`}
@@ -247,7 +247,7 @@ export default function TasksScreen() {
           <Text style={st.title}>Tasks</Text>
           <TouchableOpacity testID="task-sort-button" onPress={changeSortOrder} style={st.sortBtn}>
             <Ionicons name={sortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} size={16} color={C.text} />
-            <Text style={st.sortText}>{sortOrder === 'asc' ? 'Oldest' : 'Newest'}</Text>
+            <Text style={st.sortText}>{sortOrder === 'asc' ? 'Oldest' : 'Latest'}</Text>
           </TouchableOpacity>
         </View>
         <View style={st.searchWrap}>
