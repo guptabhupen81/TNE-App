@@ -185,24 +185,33 @@ async def send_otp(req: SendOTPRequest):
     if resend.api_key:
         try:
             html_content = f"""
-            <div style="font-family:Arial,sans-serif;max-width:400px;margin:0 auto;padding:24px;border:2px solid #0A0A0A;border-radius:12px;">
+            <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;">
                 <h2 style="margin:0 0 8px;color:#0A0A0A;">DailyAssist</h2>
-                <p style="color:#52525B;margin:0 0 20px;">Your verification code is:</p>
-                <div style="background:#BDB2FF;border:2px solid #0A0A0A;border-radius:10px;padding:16px;text-align:center;font-size:32px;font-weight:900;letter-spacing:8px;color:#0A0A0A;">{otp}</div>
-                <p style="color:#52525B;margin:16px 0 0;font-size:13px;">This code expires in 10 minutes.</p>
+                <p style="color:#52525B;margin:0 0 20px;">Use this code to sign in:</p>
+                <div style="background:#F5F0FF;border-radius:10px;padding:16px;text-align:center;font-size:28px;font-weight:800;letter-spacing:6px;color:#0A0A0A;">{otp}</div>
+                <p style="color:#52525B;margin:20px 0 4px;font-size:13px;">This code expires in 10 minutes. If you didn&apos;t request this, please ignore this email.</p>
+                <p style="color:#A0A0A0;margin:24px 0 0;font-size:11px;">DailyAssist — Tasks &amp; expenses, made simple.</p>
             </div>
             """
+            text_content = (
+                f"DailyAssist sign-in code: {otp}\n\n"
+                f"This code expires in 10 minutes. "
+                f"If you didn't request this, please ignore this email.\n\n"
+                f"— DailyAssist"
+            )
             params = {
                 "from": SENDER_EMAIL,
                 "to": [req.email],
-                "subject": f"DailyAssist - Your OTP is {otp}",
+                "subject": "Your DailyAssist sign-in code",
                 "html": html_content,
+                "text": text_content,
+                "reply_to": "noreply@bgconnect.in",
             }
-            await asyncio.to_thread(resend.Emails.send, params)
+            response = await asyncio.to_thread(resend.Emails.send, params)
             email_sent = True
-            logger.info(f"Email sent to {req.email}")
+            logger.info(f"Email sent to {req.email} | resend_id={response.get('id') if isinstance(response, dict) else response}")
         except Exception as e:
-            logger.error(f"Failed to send email to {req.email}: {e}")
+            logger.error(f"Failed to send email to {req.email}: {type(e).__name__}: {e}")
 
     return {
         "message": "OTP sent successfully",

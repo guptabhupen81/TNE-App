@@ -17,8 +17,8 @@ import FilterBar from '../../components/FilterBar';
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', other: '#81F499', group: '#FFB5E8' };
 const MO = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-const fmtD = (d: string) => { const t = new Date(d); return `${String(t.getDate()).padStart(2,'0')}-${MO[t.getMonth()]}`; };
-const gc = (a: string) => a === 'self' ? AC.self : a.startsWith('group:') ? AC.group : AC.other;
+const fmtD = (d?: string) => { if (!d) return ''; const t = new Date(d); const day = t.getDate(); const m = t.getMonth(); if (isNaN(day) || isNaN(m)) return ''; return `${String(day).padStart(2,'0')}-${MO[m]}`; };
+const gc = (a?: string) => !a ? AC.other : a === 'self' ? AC.self : a.startsWith('group:') ? AC.group : AC.other;
 
 interface Task { task_id: string; text: string; status: string; created_by: string; created_by_name: string; assigned_to: string; assigned_to_name: string; created_at: string; completed_at: string | null; completed_by_name: string | null; _pending?: boolean; }
 interface Conn { user_id: string; name: string; email: string; scope: string; }
