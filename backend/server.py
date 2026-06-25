@@ -143,6 +143,7 @@ class UpdateProfileRequest(BaseModel):
 class CreateTaskRequest(BaseModel):
     text: str
     assigned_to: str = "self"
+    due_date: Optional[str] = None  # ISO date 'YYYY-MM-DD' or null
 
 class BulkCompleteRequest(BaseModel):
     task_ids: List[str]
@@ -413,6 +414,7 @@ async def create_task(req: CreateTaskRequest, request: Request):
         "created_by_name": user_name,
         "assigned_to": assigned_to,
         "assigned_to_name": assigned_to_name,
+        "due_date": req.due_date,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "completed_at": None,
         "completed_by": None,
@@ -420,6 +422,26 @@ async def create_task(req: CreateTaskRequest, request: Request):
     }
     await db.tasks.insert_one(task)
     return serialize_doc(await db.tasks.find_one({"task_id": task["task_id"]}, {"_id": 0}))
+
+
+@api_router.delete("/tasks/completed/clear-before")
+async def clear_completed_before(request: Request, before: str):
+    """Delete completed tasks (where current user is creator) with completed_at < before (YYYY-MM-DD)."""
+    user = await get_current_user(request)
+    try:
+        # Inclusive of the selected date: we delete strictly before (i.e. up to but not including).
+        # Treat 'before' as date; cutoff is end-of-day of `before` so anything completed ON that day is deleted too.
+        dt = datetime.strptime(before, "%Y-%m-%d")
+        # end of that day at 23:59:59
+        cutoff = (dt + timedelta(days=1)).strftime("%Y-%m-%d") + "T00:00:00"
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format, expected YYYY-MM-DD")
+    result = await db.tasks.delete_many({
+        "created_by": user["user_id"],
+        "status": "completed",
+        "completed_at": {"$lt": cutoff},
+    })
+    return {"deleted": result.deleted_count, "before": before}
 
 
 @api_router.put("/tasks/complete")

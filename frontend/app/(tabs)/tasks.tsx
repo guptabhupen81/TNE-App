@@ -13,6 +13,7 @@ import { cacheGet, cacheSet } from '../../utils/cache';
 import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
 import ItemActionsSheet from '../../components/ItemActionsSheet';
 import FilterBar from '../../components/FilterBar';
+import DueDatePicker, { dueDateLabel } from '../../components/DueDatePicker';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', other: '#81F499', group: '#FFB5E8' };
@@ -20,7 +21,7 @@ const MO = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','D
 const fmtD = (d?: string) => { if (!d) return ''; const t = new Date(d); const day = t.getDate(); const m = t.getMonth(); if (isNaN(day) || isNaN(m)) return ''; return `${String(day).padStart(2,'0')}-${MO[m]}`; };
 const gc = (a?: string) => !a ? AC.other : a === 'self' ? AC.self : a.startsWith('group:') ? AC.group : AC.other;
 
-interface Task { task_id: string; text: string; status: string; created_by: string; created_by_name: string; assigned_to: string; assigned_to_name: string; created_at: string; completed_at: string | null; completed_by_name: string | null; _pending?: boolean; }
+interface Task { task_id: string; text: string; status: string; created_by: string; created_by_name: string; assigned_to: string; assigned_to_name: string; due_date?: string | null; created_at: string; completed_at: string | null; completed_by_name: string | null; _pending?: boolean; }
 interface Conn { user_id: string; name: string; email: string; scope: string; }
 interface Group { group_id: string; name: string; scope: string; access_type: string; is_owner: boolean; }
 type Tab = 'pending' | 'completed';
@@ -47,6 +48,9 @@ export default function TasksScreen() {
   const [showAssign, setShowAssign] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [actionsItem, setActionsItem] = useState<Task | null>(null);
+  const [dueDate, setDueDate] = useState<string | null>(null);
+  const [showClearBefore, setShowClearBefore] = useState(false);
+  const [clearBeforeDate, setClearBeforeDate] = useState<string | null>(null);
   const fetchRef = useRef<() => void>(() => {});
   const tabRef = useRef<Tab>('pending');
 
@@ -126,18 +130,33 @@ export default function TasksScreen() {
       task_id: tmpId, text: t, status: 'pending',
       created_by: user?.user_id || '', created_by_name: user?.short_name || user?.name || '',
       assigned_to: assignedTo, assigned_to_name: getLabel(),
+      due_date: dueDate,
       created_at: new Date().toISOString(), completed_at: null, completed_by_name: null, _pending: true,
     };
     setCache(prev => ({ ...prev, pending: [optimistic, ...(prev.pending || [])] }));
-    setInputText('');
+    const savedDue = dueDate;
+    setInputText(''); setDueDate(null);
     if (online) {
       try {
-        const res = await apiFetch('/tasks', { method: 'POST', body: JSON.stringify({ text: t, assigned_to: assignedTo }) });
+        const res = await apiFetch('/tasks', { method: 'POST', body: JSON.stringify({ text: t, assigned_to: assignedTo, due_date: savedDue }) });
         if (res.ok) { fetchBoth(); return; }
       } catch { /* fall through to queue */ }
     }
-    await enqueue({ kind: 'task_create', endpoint: '/tasks', method: 'POST', body: { text: t, assigned_to: assignedTo }, optimisticId: tmpId });
+    await enqueue({ kind: 'task_create', endpoint: '/tasks', method: 'POST', body: { text: t, assigned_to: assignedTo, due_date: savedDue }, optimisticId: tmpId });
     setPendingSync(await queueLength());
+  };
+
+  const clearCompletedBefore = async () => {
+    if (!clearBeforeDate) return;
+    try {
+      const res = await apiFetch(`/tasks/completed/clear-before?before=${clearBeforeDate}`, { method: 'DELETE' });
+      if (res.ok) {
+        const r = await res.json();
+        alert(`Deleted ${r.deleted} completed task(s)`);
+        setShowClearBefore(false); setClearBeforeDate(null);
+        fetchBoth();
+      } else { const e = await res.json(); alert(e.detail || 'Failed'); }
+    } catch { alert('Failed'); }
   };
 
   const completeSelected = async () => {
@@ -187,8 +206,12 @@ export default function TasksScreen() {
 
   const renderTask = ({ item }: { item: Task }) => {
     const sel = selectedIds.has(item.task_id);
-    const date = tab === 'completed' && item.completed_at ? fmtD(item.completed_at) : fmtD(item.created_at);
+    const date = tab === 'completed'
+      ? (item.completed_at ? fmtD(item.completed_at) : '')
+      : (item.due_date ? dueDateLabel(item.due_date) : fmtD(item.created_at));
     const isOwner = item.created_by === user?.user_id;
+    // Highlight overdue: pending + due_date < today
+    const isOverdue = tab === 'pending' && !!item.due_date && new Date(item.due_date) < new Date(new Date().setHours(0,0,0,0));
     return (
       <TouchableOpacity
         testID={`task-item-${item.task_id}`}
@@ -206,7 +229,7 @@ export default function TasksScreen() {
         <View style={[st.dot, { backgroundColor: gc(item.assigned_to) }]} />
         <Text style={[st.rowText, tab === 'completed' && st.rowTextDone]} numberOfLines={2}>{item.text}</Text>
         {item._pending ? <Ionicons name="cloud-upload-outline" size={14} color={C.muted} style={{ marginRight: 4 }} /> : null}
-        <Text style={st.rowDate}>{date}</Text>
+        <Text style={[st.rowDate, isOverdue && st.rowDateOverdue]}>{date}</Text>
       </TouchableOpacity>
     );
   };
@@ -266,15 +289,24 @@ export default function TasksScreen() {
           </TouchableOpacity>
         )}
         {tab === 'pending' && (
-          <View style={st.inputBar}>
-            <TouchableOpacity testID="assign-picker-button" style={st.assignBtn} onPress={() => setShowAssign(true)}>
-              <View style={[st.assignDot, { backgroundColor: gc(assignedTo) }]} />
-              <Text style={st.assignLabel} numberOfLines={1}>{getLabel()}</Text>
-              <Ionicons name="chevron-down" size={12} color={C.muted} />
-            </TouchableOpacity>
-            <TextInput testID="task-input" style={st.taskInput} placeholder="Type a task..." placeholderTextColor={C.muted} value={inputText} onChangeText={setInputText} onSubmitEditing={createTask} returnKeyType="send" />
-            <TouchableOpacity testID="task-send-button" style={st.sendBtn} onPress={createTask}><Ionicons name="arrow-up" size={18} color="#FFF" /></TouchableOpacity>
+          <View>
+            <DueDatePicker value={dueDate} onChange={setDueDate} />
+            <View style={st.inputBar}>
+              <TouchableOpacity testID="assign-picker-button" style={st.assignBtn} onPress={() => setShowAssign(true)}>
+                <View style={[st.assignDot, { backgroundColor: gc(assignedTo) }]} />
+                <Text style={st.assignLabel} numberOfLines={1}>{getLabel()}</Text>
+                <Ionicons name="chevron-down" size={12} color={C.muted} />
+              </TouchableOpacity>
+              <TextInput testID="task-input" style={st.taskInput} placeholder="Type a task..." placeholderTextColor={C.muted} value={inputText} onChangeText={setInputText} onSubmitEditing={createTask} returnKeyType="send" />
+              <TouchableOpacity testID="task-send-button" style={st.sendBtn} onPress={createTask}><Ionicons name="arrow-up" size={18} color="#FFF" /></TouchableOpacity>
+            </View>
           </View>
+        )}
+        {tab === 'completed' && (cache.completed?.length ?? 0) > 0 && (
+          <TouchableOpacity testID="clear-before-btn" style={st.clearBeforeBtn} onPress={() => setShowClearBefore(true)} activeOpacity={0.7}>
+            <Ionicons name="trash-outline" size={14} color={C.error} />
+            <Text style={st.clearBeforeText}>Clear completed before…</Text>
+          </TouchableOpacity>
         )}
         <Modal visible={showAssign} transparent animationType="slide">
           <TouchableOpacity style={st.modalOverlay} onPress={() => setShowAssign(false)} activeOpacity={1}>
@@ -301,6 +333,28 @@ export default function TasksScreen() {
           onAction={handleAction}
           kind="task"
         />
+        <Modal visible={showClearBefore} transparent animationType="fade" onRequestClose={() => setShowClearBefore(false)}>
+          <TouchableOpacity activeOpacity={1} style={st.modalOverlay} onPress={() => setShowClearBefore(false)}>
+            <TouchableOpacity activeOpacity={1} style={st.clearSheet} onPress={() => {}}>
+              <Text style={st.modalTitle}>Clear Completed Tasks</Text>
+              <Text style={st.clearHint}>Permanently delete completed tasks completed on or before:</Text>
+              {Platform.OS === 'web' ? (
+                /* @ts-ignore */
+                <input type="date" value={clearBeforeDate || ''} max={new Date().toISOString().slice(0,10)} onChange={(e: any) => setClearBeforeDate(e.target.value)} style={{ fontSize: 15, padding: 10, border: '1px solid #DDD', borderRadius: 8, width: '100%', marginVertical: 8 }} />
+              ) : (
+                <DueDatePicker value={clearBeforeDate} onChange={setClearBeforeDate} />
+              )}
+              <View style={st.clearActions}>
+                <TouchableOpacity style={st.cancelBtn} onPress={() => setShowClearBefore(false)}>
+                  <Text style={st.cancelText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity testID="clear-confirm" style={[st.clearConfirmBtn, !clearBeforeDate && st.btnOff]} onPress={clearCompletedBefore} disabled={!clearBeforeDate}>
+                  <Text style={st.clearConfirmText}>Delete</Text>
+                </TouchableOpacity>
+              </View>
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </Modal>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -342,6 +396,17 @@ const st = StyleSheet.create({
   rowText:{flex:1,fontSize:14,fontWeight:'500',color:C.text},
   rowTextDone:{textDecorationLine:'line-through',color:C.muted},
   rowDate:{fontSize:12,fontWeight:'500',color:C.muted},
+  rowDateOverdue:{color:'#FF6B6B',fontWeight:'700'},
+  clearBeforeBtn:{flexDirection:'row',alignItems:'center',gap:4,alignSelf:'flex-end',marginRight:16,marginTop:4,marginBottom:4,paddingHorizontal:10,paddingVertical:5,borderRadius:8,backgroundColor:'#FFE0E0'},
+  clearBeforeText:{fontSize:11,fontWeight:'700',color:'#FF6B6B'},
+  clearSheet:{margin:24,backgroundColor:C.surface,borderRadius:14,padding:20},
+  clearHint:{fontSize:12,color:C.muted,marginVertical:8},
+  clearActions:{flexDirection:'row',gap:10,marginTop:14},
+  cancelBtn:{flex:1,paddingVertical:11,borderRadius:8,borderWidth:1,borderColor:C.border,alignItems:'center'},
+  cancelText:{fontSize:14,fontWeight:'700',color:C.text},
+  clearConfirmBtn:{flex:1,paddingVertical:11,borderRadius:8,backgroundColor:'#FF6B6B',alignItems:'center'},
+  clearConfirmText:{fontSize:14,fontWeight:'700',color:'#FFF'},
+  btnOff:{opacity:0.5},
   sep:{height:1,backgroundColor:C.border},
   emptyWrap:{alignItems:'center',paddingTop:60,gap:10},
   emptyText:{fontSize:14,color:C.muted,fontWeight:'500'},

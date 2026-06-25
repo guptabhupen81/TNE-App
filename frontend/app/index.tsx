@@ -19,7 +19,7 @@ export default function LoginScreen() {
       const res = await fetch(`${BACKEND_URL}/api/auth/send-otp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email.trim().toLowerCase() }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Failed to send OTP');
-      router.push({ pathname: '/verify-otp', params: { email: email.trim().toLowerCase(), dev_otp: data.dev_otp || '' } });
+      router.push({ pathname: '/verify-otp', params: { email: email.trim().toLowerCase() } });
     } catch (e: any) { setError(e.message || 'Network error'); }
     finally { setLoading(false); }
   };

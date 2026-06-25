@@ -8,11 +8,8 @@ const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0', error: '#FF6B6B' };
 
 export default function VerifyOTPScreen() {
-  const { email, dev_otp } = useLocalSearchParams<{ email: string; dev_otp?: string }>();
+  const { email } = useLocalSearchParams<{ email: string }>();
   const [otp, setOtp] = useState('');
-  const [devOtp, setDevOtp] = useState<string>('');
-
-  useEffect(() => { if (dev_otp && dev_otp !== devOtp) setDevOtp(String(dev_otp)); }, [dev_otp]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [resendTimer, setResendTimer] = useState(30);
@@ -32,8 +29,6 @@ export default function VerifyOTPScreen() {
     try {
       const res = await fetch(`${BACKEND_URL}/api/auth/send-otp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
       if (res.ok) {
-        const d = await res.json();
-        if (d.dev_otp) setDevOtp(d.dev_otp);
         setResendTimer(30);
         timerRef.current = setInterval(() => setResendTimer(p => { if (p <= 1) { clearInterval(timerRef.current!); return 0; } return p - 1; }), 1000);
       }
@@ -67,18 +62,6 @@ export default function VerifyOTPScreen() {
           </View>
           <View style={s.form}>
             <Text style={s.checkEmail}>Check your email for the verification code</Text>
-            {devOtp ? (
-              <View style={s.devBox}>
-                <Ionicons name="information-circle" size={16} color={C.text} />
-                <View style={{ flex: 1 }}>
-                  <Text style={s.devLabel}>Email delivery unavailable. Use this code:</Text>
-                  <Text testID="dev-otp" style={s.devOtp} selectable>{devOtp}</Text>
-                </View>
-                <TouchableOpacity testID="dev-otp-fill" onPress={() => setOtp(devOtp)} style={s.fillBtn}>
-                  <Text style={s.fillBtnText}>Use</Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
             <TextInput testID="otp-input" style={s.otpInput} placeholder="000000" placeholderTextColor={C.muted} value={otp} onChangeText={(t) => setOtp(t.replace(/[^0-9]/g, '').slice(0, 6))} keyboardType="number-pad" maxLength={6} textAlign="center" />
             {error ? <Text testID="otp-error" style={s.error}>{error}</Text> : null}
             <TouchableOpacity testID="verify-otp-button" style={[s.btn, loading && s.btnOff]} onPress={handleVerify} disabled={loading} activeOpacity={0.7}>
