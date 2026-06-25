@@ -9,6 +9,15 @@ const DOW_LETTER = ['S','M','T','W','T','F','S']; // Sun..Sat — first letter
 
 const toISO = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 
+/**
+ * Parse 'YYYY-MM-DD' as a LOCAL date at midnight (not UTC),
+ * so device timezone doesn't shift the day.
+ */
+const parseLocal = (iso: string): Date => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
+};
+
 const isSameDate = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
 export interface Option { id: string; label: string; iso: string | null; kind: 'today' | 'tom' | 'date' | 'later'; }
@@ -67,7 +76,7 @@ export default function DueDatePicker({ value, onChange }: Props) {
   };
 
   const fmtChip = (iso: string) => {
-    const d = new Date(iso);
+    const d = parseLocal(iso);
     const day = d.getDay();
     return `${d.getDate()}${DOW_LETTER[day]}`;
   };
@@ -108,7 +117,7 @@ export default function DueDatePicker({ value, onChange }: Props) {
       {showCal && Platform.OS !== 'web' && (
         <DateTimePicker
           testID="cal-picker"
-          value={value ? new Date(value) : new Date()}
+          value={value ? parseLocal(value) : new Date()}
           mode="date"
           display={Platform.OS === 'ios' ? 'inline' : 'default'}
           minimumDate={new Date()}
@@ -140,21 +149,31 @@ export default function DueDatePicker({ value, onChange }: Props) {
 }
 
 /**
- * Render label for a task row:
- *  - today → "Today"
- *  - tomorrow → "Tomorrow"
- *  - other → "DD-Mmm"
+ * Render label for a task row (timezone-safe):
+ *  - past → 'Overdue'
+ *  - today → 'Today'
+ *  - tomorrow → 'Tomorrow'
+ *  - other → 'DD-Mmm'
  */
 export function dueDateLabel(iso?: string | null): string {
   if (!iso) return '';
-  const d = new Date(iso);
+  const d = parseLocal(iso);
   if (Number.isNaN(d.getTime())) return '';
   const today = new Date(); today.setHours(0,0,0,0);
-  const day0 = new Date(d); day0.setHours(0,0,0,0);
   const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
-  if (isSameDate(day0, today)) return 'Today';
-  if (isSameDate(day0, tomorrow)) return 'Tomorrow';
+  if (isSameDate(d, today)) return 'Today';
+  if (isSameDate(d, tomorrow)) return 'Tomorrow';
+  if (d < today) return 'Overdue';
   return `${String(d.getDate()).padStart(2,'0')}-${MO[d.getMonth()]}`;
+}
+
+/** True if due_date is strictly before today (local). */
+export function isOverdue(iso?: string | null): boolean {
+  if (!iso) return false;
+  const d = parseLocal(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  const today = new Date(); today.setHours(0,0,0,0);
+  return d < today;
 }
 
 const st = StyleSheet.create({
