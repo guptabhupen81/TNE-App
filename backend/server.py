@@ -280,27 +280,23 @@ async def get_tasks(request: Request, status: str = "pending", sort: str = "asc"
     sort_dir = 1 if sort == "asc" else -1
     tasks = await db.tasks.find(query_filter, {"_id": 0}).to_list(500)
 
-    # Sort: prioritize due_date for pending listings, completed_at for completed.
-    # - Tasks with a due_date come first, sorted by date (asc/desc).
-    # - Tasks without a due_date fall to the end, sorted by created_at as tiebreaker.
+    # Sort: for completed listings, by completed_at. For pending listings, by an
+    # "effective due date" \u2014 due_date when set, otherwise the created_at date.
+    # This way existing records without a due_date intermix naturally with new ones.
     if status == "completed" and not search:
         tasks.sort(
             key=lambda t: (t.get("completed_at") or t.get("created_at") or ""),
             reverse=(sort_dir == -1),
         )
     else:
-        def _key(t):
+        def _effective_due(t):
             dd = t.get("due_date")
-            has_due = 0 if dd else 1
-            primary = dd if dd else (t.get("created_at") or "")
-            return (has_due, primary)
-        tasks.sort(key=_key)
-        if sort_dir == -1:
-            dated = [t for t in tasks if t.get("due_date")]
-            undated = [t for t in tasks if not t.get("due_date")]
-            dated.reverse()
-            undated.sort(key=lambda t: t.get("created_at") or "", reverse=True)
-            tasks = dated + undated
+            if dd:
+                return dd
+            # Use created_at date portion (first 10 chars of ISO).
+            ca = t.get("created_at") or ""
+            return ca[:10] if ca else ""
+        tasks.sort(key=_effective_due, reverse=(sort_dir == -1))
     return [serialize_doc(t) for t in tasks]
 
 

@@ -10,45 +10,42 @@ const DOW_LETTER = ['S','M','T','W','T','F','S']; // Sun..Sat — first letter
 const toISO = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 
 /**
- * Parse 'YYYY-MM-DD' as a LOCAL date at midnight (not UTC),
- * so device timezone doesn't shift the day.
+ * Parse an ISO string into a LOCAL Date at midnight of its calendar day.
+ * Supports both 'YYYY-MM-DD' (treated as local midnight) and full ISO with time
+ * (parsed as UTC by JS, then converted to the device's local Y/M/D).
  */
 const parseLocal = (iso: string): Date => {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
+  if (iso.length === 10) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
+  }
+  // Full ISO with time \u2014 use JS Date parsing then strip to local Y/M/D midnight.
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return new Date(NaN);
+  return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate(), 0, 0, 0, 0);
 };
 
 const isSameDate = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
-export interface Option { id: string; label: string; iso: string | null; kind: 'today' | 'tom' | 'date' | 'later'; }
+export interface Option { id: string; label: string; iso: string | null; kind: 'date' | 'later'; }
 
 /**
- * Build the chip list (Option C, 4 future weekdays):
- *  - Today
- *  - Tom
- *  - Next 4 weekdays after tomorrow (skip Sat/Sun), labelled "<day>S/M/T/W/T/F" e.g. "27S"
- *  - Calendar icon (Later)
+ * Build the chip list: 8 consecutive days starting from today (today .. today+7).
+ * Each chip is labelled "<day-of-month><DOW-letter>" e.g. "25W".
+ * A final calendar chip lets the user pick a custom future date.
  */
 export function buildOptions(): Option[] {
   const today = new Date(); today.setHours(0,0,0,0);
-  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
-  const opts: Option[] = [
-    { id: 'today', label: 'Today', iso: toISO(today), kind: 'today' },
-    { id: 'tom', label: 'Tom', iso: toISO(tomorrow), kind: 'tom' },
-  ];
-  let added = 0;
-  const cursor = new Date(tomorrow);
-  while (added < 4) {
-    cursor.setDate(cursor.getDate() + 1);
-    const day = cursor.getDay();
-    if (day === 0 || day === 6) continue; // skip Sun/Sat
+  const opts: Option[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    const d = new Date(today);
+    d.setDate(today.getDate() + i);
     opts.push({
-      id: toISO(cursor),
-      label: `${cursor.getDate()}${DOW_LETTER[day]}`,
-      iso: toISO(cursor),
+      id: toISO(d),
+      label: `${d.getDate()}${DOW_LETTER[d.getDay()]}`,
+      iso: toISO(d),
       kind: 'date',
     });
-    added += 1;
   }
   opts.push({ id: 'later', label: '', iso: null, kind: 'later' });
   return opts;
@@ -149,25 +146,39 @@ export default function DueDatePicker({ value, onChange }: Props) {
 }
 
 /**
- * Render label for a task row (timezone-safe):
- *  - past → 'Overdue'
- *  - today → 'Today'
- *  - tomorrow → 'Tomorrow'
- *  - other → 'DD-Mmm'
+ * Render label for a task row (timezone-safe). Always returns 'DD-Mmm'.
+ * No special 'Today'/'Tomorrow'/'Overdue' wording — the colour conveys urgency.
+ * Accepts both pure 'YYYY-MM-DD' and full ISO with time.
  */
 export function dueDateLabel(iso?: string | null): string {
   if (!iso) return '';
   const d = parseLocal(iso);
   if (Number.isNaN(d.getTime())) return '';
-  const today = new Date(); today.setHours(0,0,0,0);
-  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
-  if (isSameDate(d, today)) return 'Today';
-  if (isSameDate(d, tomorrow)) return 'Tomorrow';
-  if (d < today) return 'Overdue';
   return `${String(d.getDate()).padStart(2,'0')}-${MO[d.getMonth()]}`;
 }
 
-/** True if due_date is strictly before today (local). */
+/**
+ * Pick a colour for a due-date text on a task row (timezone-safe):
+ *  - past (< today)       → Red
+ *  - today or today+1     → Blue
+ *  - today+2 or later     → Black
+ * Accepts both pure 'YYYY-MM-DD' and full ISO with time.
+ */
+export function dueDateColor(iso?: string | null): string {
+  const BLACK = '#0A0A0A';
+  const BLUE = '#2563EB';
+  const RED = '#DC2626';
+  if (!iso) return BLACK;
+  const d = parseLocal(iso);
+  if (Number.isNaN(d.getTime())) return BLACK;
+  const today = new Date(); today.setHours(0,0,0,0);
+  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
+  if (d < today) return RED;
+  if (isSameDate(d, today) || isSameDate(d, tomorrow)) return BLUE;
+  return BLACK;
+}
+
+/** True if due_date is strictly before today (local). Kept for callers that still need a boolean. */
 export function isOverdue(iso?: string | null): boolean {
   if (!iso) return false;
   const d = parseLocal(iso);

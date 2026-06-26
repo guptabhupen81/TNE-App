@@ -13,7 +13,7 @@ import { cacheGet, cacheSet } from '../../utils/cache';
 import { enqueue, drainQueue, queueLength } from '../../utils/offlineQueue';
 import ItemActionsSheet from '../../components/ItemActionsSheet';
 import FilterBar from '../../components/FilterBar';
-import DueDatePicker, { dueDateLabel, isOverdue as isDueOverdue } from '../../components/DueDatePicker';
+import DueDatePicker, { dueDateLabel, dueDateColor } from '../../components/DueDatePicker';
 
 const C = { bg: '#FFFDF7', surface: '#FFF', primary: '#BDB2FF', secondary: '#F2C94C', accent: '#81F499', text: '#0A0A0A', muted: '#8A8A8A', border: '#E0E0E0' };
 const AC = { self: '#BDB2FF', other: '#81F499', group: '#FFB5E8' };
@@ -206,12 +206,13 @@ export default function TasksScreen() {
 
   const renderTask = ({ item }: { item: Task }) => {
     const sel = selectedIds.has(item.task_id);
+    // Existing records without explicit due_date: created_at acts as the due date.
+    const effectiveDue = tab === 'pending' ? (item.due_date || item.created_at) : null;
     const date = tab === 'completed'
       ? (item.completed_at ? fmtD(item.completed_at) : '')
-      : (item.due_date ? dueDateLabel(item.due_date) : fmtD(item.created_at));
+      : dueDateLabel(effectiveDue);
+    const dateColor = tab === 'pending' ? dueDateColor(effectiveDue) : C.muted;
     const isOwner = item.created_by === user?.user_id;
-    // Highlight overdue: pending + due_date < today
-    const isOverdue = tab === 'pending' && isDueOverdue(item.due_date);
     return (
       <TouchableOpacity
         testID={`task-item-${item.task_id}`}
@@ -229,7 +230,7 @@ export default function TasksScreen() {
         <View style={[st.dot, { backgroundColor: gc(item.assigned_to) }]} />
         <Text style={[st.rowText, tab === 'completed' && st.rowTextDone]} numberOfLines={2}>{item.text}</Text>
         {item._pending ? <Ionicons name="cloud-upload-outline" size={14} color={C.muted} style={{ marginRight: 4 }} /> : null}
-        <Text style={[st.rowDate, isOverdue && st.rowDateOverdue]}>{date}</Text>
+        <Text style={[st.rowDate, { color: dateColor, fontWeight: dateColor === '#0A0A0A' ? '500' : '700' }]}>{date}</Text>
       </TouchableOpacity>
     );
   };
