@@ -1,30 +1,32 @@
-"""DailyAssist FastAPI app entrypoint.
-
-The codebase is split into focused modules:
-
-* core.py            \u2014 db client + shared auth/permission helpers
-* encryption.py      \u2014 AES-GCM backup encryption
-* routers/groups.py  \u2014 /groups endpoints
-* routers/backup.py  \u2014 /backup endpoints
-
-The remaining routes (auth, users, tasks, expenses, invitations, search) live
-inline below; they share the same `/api` prefix via `api_router`.
-"""
 from fastapi import FastAPI, APIRouter, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
 import os
+import logging
 import uuid
 import random
+import secrets
 import re
 import asyncio
+import json
+import base64
+from pathlib import Path
 from pydantic import BaseModel, EmailStr
 from typing import List, Optional
 from datetime import datetime, timezone, timedelta
 import resend
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
 
-from core import db, client, logger, get_current_user, get_user_groups, get_connections, serialize_doc
-from routers import groups as groups_router
-from routers import backup as backup_router
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / '.env')
+
+mongo_url = os.environ['MONGO_URL']
+client = AsyncIOMotorClient(mongo_url)
+db = client[os.environ['DB_NAME']]
 
 # Resend email setup
 resend.api_key = os.environ.get('RESEND_API_KEY', '')
@@ -33,8 +35,78 @@ SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# \u2500\u2500\u2500 Models \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+
+# ─── Auth Helper ──────────────────────────────────────────────────────────────
+async def get_current_user(request: Request):
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    token = auth_header.split(" ", 1)[1]
+    session = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=401, detail="Invalid session")
+    expires_at = session["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=401, detail="Session expired")
+    user = await db.users.find_one({"user_id": session["user_id"]}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+
+async def get_connections(user_id: str):
+    sent = await db.invitations.find(
+        {"from_user_id": user_id, "status": "accepted"}, {"_id": 0}
+    ).to_list(100)
+    received = await db.invitations.find(
+        {"to_user_id": user_id, "status": "accepted"}, {"_id": 0}
+    ).to_list(100)
+    connections = []
+    for inv in sent:
+        user = await db.users.find_one({"user_id": inv["to_user_id"]}, {"_id": 0})
+        if user:
+            connections.append({
+                "user_id": inv["to_user_id"],
+                "name": user.get("short_name") or user.get("name", ""),
+                "email": user.get("email", ""),
+                "access_type": inv["access_type"],
+                "scope": inv["scope"],
+            })
+    for inv in received:
+        user = await db.users.find_one({"user_id": inv["from_user_id"]}, {"_id": 0})
+        if user:
+            connections.append({
+                "user_id": inv["from_user_id"],
+                "name": user.get("short_name") or user.get("name", ""),
+                "email": user.get("email", ""),
+                "access_type": inv["access_type"],
+                "scope": inv["scope"],
+            })
+    return connections
+
+
+def serialize_doc(doc):
+    if doc is None:
+        return None
+    result = {}
+    for k, v in doc.items():
+        if k == "_id":
+            continue
+        if isinstance(v, datetime):
+            result[k] = v.isoformat()
+        else:
+            result[k] = v
+    return result
+
+
+# ─── Models ───────────────────────────────────────────────────────────────────
 class SendOTPRequest(BaseModel):
     email: EmailStr
 
@@ -48,7 +120,6 @@ class UpdateProfileRequest(BaseModel):
 class CreateTaskRequest(BaseModel):
     text: str
     assigned_to: str = "self"
-    due_date: Optional[str] = None  # ISO date 'YYYY-MM-DD' or null
 
 class BulkCompleteRequest(BaseModel):
     task_ids: List[str]
@@ -64,68 +135,60 @@ class CreateInvitationRequest(BaseModel):
     to_email: EmailStr
     access_type: str
     scope: str
-    group_ids: List[str] = []
 
 class RespondInvitationRequest(BaseModel):
     action: str
 
-class AssignToRequest(BaseModel):
-    assigned_to: str
 
-class SavePrefsRequest(BaseModel):
-    prefs: dict
-
-
-# \u2500\u2500\u2500 Auth Routes \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+# ─── Auth Routes ──────────────────────────────────────────────────────────────
 @api_router.post("/auth/send-otp")
 async def send_otp(req: SendOTPRequest):
-    otp = str(random.randint(100000, 999999))
-    await db.otp_codes.insert_one({
-        "email": req.email,
+    email = req.email
+
+    # Simple abuse limit: max 5 codes per email in 10 minutes
+    since = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    recent = await db.otp_codes.count_documents({"email": email, "created_at": {"$gte": since}})
+    if recent >= 5:
+        raise HTTPException(status_code=429, detail="Too many OTP requests. Please try again in a few minutes.")
+
+    if not resend.api_key:
+        logger.error("RESEND_API_KEY is not set; cannot send OTP emails")
+        raise HTTPException(status_code=503, detail="Email service is not configured.")
+
+    otp = str(secrets.randbelow(900000) + 100000)
+    doc = {
+        "email": email,
         "otp": otp,
         "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "used": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
-    })
-    logger.info(f"OTP for {req.email}: {otp}")
-
-    email_sent = False
-    if resend.api_key:
-        try:
-            html_content = f"""
-            <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;">
-                <h2 style="margin:0 0 8px;color:#0A0A0A;">DailyAssist</h2>
-                <p style="color:#52525B;margin:0 0 20px;">Use this code to sign in:</p>
-                <div style="background:#F5F0FF;border-radius:10px;padding:16px;text-align:center;font-size:28px;font-weight:800;letter-spacing:6px;color:#0A0A0A;">{otp}</div>
-                <p style="color:#52525B;margin:20px 0 4px;font-size:13px;">This code expires in 10 minutes. If you didn&apos;t request this, please ignore this email.</p>
-                <p style="color:#A0A0A0;margin:24px 0 0;font-size:11px;">DailyAssist \u2014 Tasks &amp; expenses, made simple.</p>
-            </div>
-            """
-            text_content = (
-                f"DailyAssist sign-in code: {otp}\n\n"
-                f"This code expires in 10 minutes. "
-                f"If you didn't request this, please ignore this email.\n\n"
-                f"\u2014 DailyAssist"
-            )
-            params = {
-                "from": SENDER_EMAIL,
-                "to": [req.email],
-                "subject": "Your DailyAssist sign-in code",
-                "html": html_content,
-                "text": text_content,
-                "reply_to": "noreply@bgconnect.in",
-            }
-            response = await asyncio.to_thread(resend.Emails.send, params)
-            email_sent = True
-            logger.info(f"Email sent to {req.email} | resend_id={response.get('id') if isinstance(response, dict) else response}")
-        except Exception as e:
-            logger.error(f"Failed to send email to {req.email}: {type(e).__name__}: {e}")
-
-    return {
-        "message": "OTP sent successfully",
-        "email_sent": email_sent,
-        "dev_otp": otp if not email_sent else None,
     }
+    inserted = await db.otp_codes.insert_one(doc)
+
+    html_content = f"""
+    <div style="font-family:Arial,sans-serif;max-width:400px;margin:0 auto;padding:24px;border:2px solid #0A0A0A;border-radius:12px;">
+        <h2 style="margin:0 0 8px;color:#0A0A0A;">DailyAssist</h2>
+        <p style="color:#52525B;margin:0 0 20px;">Your verification code is:</p>
+        <div style="background:#BDB2FF;border:2px solid #0A0A0A;border-radius:10px;padding:16px;text-align:center;font-size:32px;font-weight:900;letter-spacing:8px;color:#0A0A0A;">{otp}</div>
+        <p style="color:#52525B;margin:16px 0 0;font-size:13px;">This code expires in 10 minutes.</p>
+    </div>
+    """
+    params = {
+        "from": SENDER_EMAIL,
+        "to": [email],
+        "subject": f"DailyAssist - Your OTP is {otp}",
+        "html": html_content,
+    }
+    try:
+        await asyncio.to_thread(resend.Emails.send, params)
+    except Exception as e:
+        # Do not keep a code the user never received, and do NOT pretend it was sent
+        await db.otp_codes.delete_one({"_id": inserted.inserted_id})
+        logger.error(f"Resend failed for {email} (sender={SENDER_EMAIL}): {e}")
+        raise HTTPException(status_code=502, detail="We could not send the verification email. Please try again later.")
+
+    logger.info(f"OTP email sent to {email}")
+    return {"message": "OTP sent successfully", "email_sent": True}
 
 
 @api_router.post("/auth/verify-otp")
@@ -135,6 +198,7 @@ async def verify_otp(req: VerifyOTPRequest):
     )
     if not otp_doc:
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+    # Check expiry (10 minutes)
     expires_at = otp_doc.get("expires_at", "")
     if expires_at:
         exp_dt = datetime.fromisoformat(expires_at) if isinstance(expires_at, str) else expires_at
@@ -146,7 +210,6 @@ async def verify_otp(req: VerifyOTPRequest):
         {"email": req.email, "otp": req.otp}, {"$set": {"used": True}}
     )
     user = await db.users.find_one({"email": req.email}, {"_id": 0})
-    is_new_user = user is None
     if not user:
         user_id = f"user_{uuid.uuid4().hex[:12]}"
         user = {
@@ -168,18 +231,6 @@ async def verify_otp(req: VerifyOTPRequest):
                 {"invitation_id": inv["invitation_id"]},
                 {"$set": {"to_user_id": user_id}}
             )
-        # Notify admin of new signup (best-effort)
-        if resend.api_key:
-            try:
-                await asyncio.to_thread(resend.Emails.send, {
-                    "from": SENDER_EMAIL,
-                    "to": ["guptabhupen@gmail.com"],
-                    "subject": f"New User Added: {req.email}",
-                    "html": f"<p>A new user has signed up on DailyAssist.</p><p><b>Email:</b> {req.email}</p><p><b>User ID:</b> {user_id}</p><p><b>Time:</b> {datetime.now(timezone.utc).isoformat()}</p>",
-                })
-                logger.info(f"New-user notification sent for {req.email}")
-            except Exception as e:
-                logger.error(f"Failed to send new-user email: {e}")
 
     session_token = f"session_{uuid.uuid4().hex}"
     await db.user_sessions.insert_one({
@@ -188,7 +239,7 @@ async def verify_otp(req: VerifyOTPRequest):
         "expires_at": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    return {"session_token": session_token, "user": serialize_doc(user), "is_new_user": is_new_user}
+    return {"session_token": session_token, "user": serialize_doc(user)}
 
 
 @api_router.get("/auth/me")
@@ -217,13 +268,15 @@ async def update_profile(req: UpdateProfileRequest, request: Request):
     return serialize_doc(updated)
 
 
-# \u2500\u2500\u2500 User Preferences \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+# ─── User Preferences ────────────────────────────────────────────────────────
+class SavePrefsRequest(BaseModel):
+    prefs: dict
+
 @api_router.get("/preferences")
 async def get_preferences(request: Request):
     user = await get_current_user(request)
     doc = await db.user_preferences.find_one({"user_id": user["user_id"]}, {"_id": 0})
     return doc.get("prefs", {}) if doc else {}
-
 
 @api_router.put("/preferences")
 async def save_preferences(req: SavePrefsRequest, request: Request):
@@ -236,7 +289,7 @@ async def save_preferences(req: SavePrefsRequest, request: Request):
     return req.prefs
 
 
-# \u2500\u2500\u2500 Task Routes \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+# ─── Task Routes ──────────────────────────────────────────────────────────────
 @api_router.get("/tasks")
 async def get_tasks(request: Request, status: str = "pending", sort: str = "asc", search: str = "", filter: str = ""):
     user = await get_current_user(request)
@@ -244,59 +297,33 @@ async def get_tasks(request: Request, status: str = "pending", sort: str = "asc"
     connections = await get_connections(user_id)
     task_conn_ids = [c["user_id"] for c in connections if c["scope"] in ("task", "both")]
 
-    all_groups = await get_user_groups(user_id, active_only=False, accepted_only=True)
-    task_groups = [g for g in all_groups if g.get("scope") in ("tasks", "both")]
-    task_group_assigns = [f"group:{g['group_id']}" for g in task_groups]
+    query_filter: dict = {
+        "$or": [
+            {"created_by": user_id},
+            {"assigned_to": user_id},
+            {"assigned_to": "common", "created_by": {"$in": task_conn_ids}},
+        ]
+    }
 
-    or_clauses: list = [
-        {"created_by": user_id},
-        {"assigned_to": user_id},
-        {"assigned_to": "common", "created_by": {"$in": task_conn_ids}},
-    ]
-    if task_group_assigns:
-        or_clauses.append({"assigned_to": {"$in": task_group_assigns}})
-    query_filter: dict = {"$or": or_clauses}
-
+    # Apply assignment filter
     if filter == "self":
-        query_filter = {"$and": [query_filter, {"assigned_to": "self", "created_by": user_id}]}
+        query_filter["assigned_to"] = "self"
     elif filter == "common":
-        query_filter = {"$and": [query_filter, {"assigned_to": "common"}]}
-    elif filter and filter.startswith("group:"):
-        query_filter = {"$and": [query_filter, {"assigned_to": filter}]}
+        query_filter["assigned_to"] = "common"
     elif filter and filter not in ("", "all"):
-        query_filter = {
-            "$or": [
-                {"assigned_to": filter, "created_by": user_id},
-                {"assigned_to": user_id, "created_by": filter},
-                {"assigned_to": filter, "created_by": {"$in": task_conn_ids}},
-            ]
-        }
+        query_filter["$or"] = [
+            {"assigned_to": filter, "created_by": user_id},
+            {"assigned_to": user_id, "created_by": filter},
+            {"assigned_to": filter, "created_by": {"$in": task_conn_ids}},
+        ]
 
     if search:
-        query_filter = {"$and": [query_filter, {"text": {"$regex": search, "$options": "i"}}]}
+        query_filter["text"] = {"$regex": search, "$options": "i"}
     else:
-        query_filter = {"$and": [query_filter, {"status": status}]}
+        query_filter["status"] = status
 
     sort_dir = 1 if sort == "asc" else -1
-    tasks = await db.tasks.find(query_filter, {"_id": 0}).to_list(500)
-
-    # Sort: for completed listings, by completed_at. For pending listings, by an
-    # "effective due date" \u2014 due_date when set, otherwise the created_at date.
-    # This way existing records without a due_date intermix naturally with new ones.
-    if status == "completed" and not search:
-        tasks.sort(
-            key=lambda t: (t.get("completed_at") or t.get("created_at") or ""),
-            reverse=(sort_dir == -1),
-        )
-    else:
-        def _effective_due(t):
-            dd = t.get("due_date")
-            if dd:
-                return dd
-            # Use created_at date portion (first 10 chars of ISO).
-            ca = t.get("created_at") or ""
-            return ca[:10] if ca else ""
-        tasks.sort(key=_effective_due, reverse=(sort_dir == -1))
+    tasks = await db.tasks.find(query_filter, {"_id": 0}).sort("created_at", sort_dir).to_list(500)
     return [serialize_doc(t) for t in tasks]
 
 
@@ -307,18 +334,7 @@ async def create_task(req: CreateTaskRequest, request: Request):
     assigned_to = req.assigned_to
     assigned_to_name = user_name
 
-    if assigned_to.startswith("group:"):
-        group_id = assigned_to.split(":", 1)[1]
-        grp = await db.groups.find_one({"group_id": group_id, "status": "active"}, {"_id": 0})
-        if not grp or grp.get("scope") not in ("tasks", "both"):
-            raise HTTPException(status_code=400, detail="Invalid or inactive group")
-        is_member = grp["owner_id"] == user["user_id"] or any(
-            m.get("user_id") == user["user_id"] and m.get("accepted") for m in grp.get("members", [])
-        )
-        if not is_member:
-            raise HTTPException(status_code=403, detail="Not a member of this group")
-        assigned_to_name = grp.get("name", "Group")
-    elif assigned_to not in ("self", "common"):
+    if assigned_to not in ("self", "common"):
         a_user = await db.users.find_one({"user_id": assigned_to}, {"_id": 0})
         if a_user:
             assigned_to_name = a_user.get("short_name") or a_user.get("name", "")
@@ -333,7 +349,6 @@ async def create_task(req: CreateTaskRequest, request: Request):
         "created_by_name": user_name,
         "assigned_to": assigned_to,
         "assigned_to_name": assigned_to_name,
-        "due_date": req.due_date,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "completed_at": None,
         "completed_by": None,
@@ -341,23 +356,6 @@ async def create_task(req: CreateTaskRequest, request: Request):
     }
     await db.tasks.insert_one(task)
     return serialize_doc(await db.tasks.find_one({"task_id": task["task_id"]}, {"_id": 0}))
-
-
-@api_router.delete("/tasks/completed/clear-before")
-async def clear_completed_before(request: Request, before: str):
-    """Delete completed tasks (where current user is creator) with completed_at < before+1day."""
-    user = await get_current_user(request)
-    try:
-        dt = datetime.strptime(before, "%Y-%m-%d")
-        cutoff = (dt + timedelta(days=1)).strftime("%Y-%m-%d") + "T00:00:00"
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid date format, expected YYYY-MM-DD")
-    result = await db.tasks.delete_many({
-        "created_by": user["user_id"],
-        "status": "completed",
-        "completed_at": {"$lt": cutoff},
-    })
-    return {"deleted": result.deleted_count, "before": before}
 
 
 @api_router.put("/tasks/complete")
@@ -377,119 +375,51 @@ async def complete_tasks(req: BulkCompleteRequest, request: Request):
     return {"updated": result.modified_count}
 
 
-async def _resolve_assigned_to(user, assigned_to: str) -> str:
-    """Validate target assigned_to and return display name."""
-    if assigned_to == "self":
-        return user.get("short_name") or user.get("name", "")
-    if assigned_to.startswith("group:"):
-        gid = assigned_to.split(":", 1)[1]
-        grp = await db.groups.find_one({"group_id": gid, "status": "active"}, {"_id": 0})
-        if not grp:
-            raise HTTPException(status_code=400, detail="Invalid or inactive group")
-        is_member = grp["owner_id"] == user["user_id"] or any(
-            m.get("user_id") == user["user_id"] and m.get("accepted") for m in grp.get("members", [])
-        )
-        if not is_member:
-            raise HTTPException(status_code=403, detail="Not a member of this group")
-        return grp.get("name", "Group")
-    a_user = await db.users.find_one({"user_id": assigned_to}, {"_id": 0})
-    if a_user:
-        return a_user.get("short_name") or a_user.get("name", "")
-    raise HTTPException(status_code=400, detail="Invalid assignee")
-
-
-@api_router.put("/tasks/{task_id}/move")
-async def move_task(task_id: str, req: AssignToRequest, request: Request):
-    user = await get_current_user(request)
-    task = await db.tasks.find_one({"task_id": task_id}, {"_id": 0})
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-    if task["created_by"] != user["user_id"]:
-        raise HTTPException(status_code=403, detail="Only creator can move tasks")
-    name = await _resolve_assigned_to(user, req.assigned_to)
-    if req.assigned_to.startswith("group:"):
-        gid = req.assigned_to.split(":", 1)[1]
-        grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
-        if grp and grp.get("scope") not in ("tasks", "both"):
-            raise HTTPException(status_code=400, detail="Group does not include tasks")
-    await db.tasks.update_one(
-        {"task_id": task_id},
-        {"$set": {"assigned_to": req.assigned_to, "assigned_to_name": name}}
-    )
-    return serialize_doc(await db.tasks.find_one({"task_id": task_id}, {"_id": 0}))
-
-
-@api_router.post("/tasks/{task_id}/copy")
-async def copy_task(task_id: str, req: AssignToRequest, request: Request):
-    user = await get_current_user(request)
-    task = await db.tasks.find_one({"task_id": task_id}, {"_id": 0})
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-    if task["created_by"] != user["user_id"]:
-        raise HTTPException(status_code=403, detail="Only creator can copy tasks")
-    name = await _resolve_assigned_to(user, req.assigned_to)
-    if req.assigned_to.startswith("group:"):
-        gid = req.assigned_to.split(":", 1)[1]
-        grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
-        if grp and grp.get("scope") not in ("tasks", "both"):
-            raise HTTPException(status_code=400, detail="Group does not include tasks")
-    new_task = {
-        **{k: v for k, v in task.items() if k != "_id"},
-        "task_id": f"task_{uuid.uuid4().hex[:12]}",
-        "status": "pending",
-        "completed_at": None,
-        "completed_by": None,
-        "completed_by_name": None,
-        "assigned_to": req.assigned_to,
-        "assigned_to_name": name,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await db.tasks.insert_one(new_task)
-    return serialize_doc(await db.tasks.find_one({"task_id": new_task["task_id"]}, {"_id": 0}))
-
-
-# \u2500\u2500\u2500 Expense Routes \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+# ─── Expense Routes ──────────────────────────────────────────────────────────
 @api_router.get("/expenses")
 async def get_expenses(request: Request, status: str = "pending", sort: str = "desc", search: str = "", filter: str = ""):
     user = await get_current_user(request)
     user_id = user["user_id"]
     connections = await get_connections(user_id)
-    exp_conn_ids = [c["user_id"] for c in connections if c["scope"] in ("expense", "both")]  # noqa: F841
+    exp_conn_ids = [c["user_id"] for c in connections if c["scope"] in ("expense", "both")]
 
-    all_groups = await get_user_groups(user_id, active_only=False, accepted_only=True)
-    exp_groups = [g for g in all_groups if g.get("scope") in ("expenses", "both")]
-    exp_group_assigns = [f"group:{g['group_id']}" for g in exp_groups]
+    query_filter: dict = {
+        "$or": [
+            {"created_by": user_id},
+            {"assigned_to": user_id},
+        ]
+    }
 
-    or_clauses: list = [
-        {"created_by": user_id},
-        {"assigned_to": user_id},
-    ]
-    if exp_group_assigns:
-        or_clauses.append({"assigned_to": {"$in": exp_group_assigns}})
-    query_filter: dict = {"$or": or_clauses}
-
+    # Apply assignment filter
     if filter == "self":
-        query_filter = {"$and": [query_filter, {"assigned_to": "self", "created_by": user_id}]}
-    elif filter and filter.startswith("group:"):
-        query_filter = {"$and": [query_filter, {"assigned_to": filter}]}
+        query_filter["assigned_to"] = "self"
     elif filter and filter not in ("", "all"):
-        query_filter = {
-            "$or": [
-                {"assigned_to": filter, "created_by": user_id},
-                {"assigned_to": user_id, "created_by": filter},
-            ]
-        }
+        query_filter["$or"] = [
+            {"assigned_to": filter, "created_by": user_id},
+            {"assigned_to": user_id, "created_by": filter},
+        ]
 
     if search:
-        query_filter = {"$and": [
-            query_filter,
-            {"$or": [
-                {"purpose": {"$regex": search, "$options": "i"}},
-                {"amount_str": {"$regex": search, "$options": "i"}},
-            ]}
-        ]}
+        query_filter["$or"] = [
+            *query_filter["$or"],
+            {"purpose": {"$regex": search, "$options": "i"}},
+        ]
+        # Rebuild for search: match text in tasks belonging to user
+        query_filter = {
+            "$and": [
+                {"$or": [
+                    {"created_by": user_id},
+                    {"assigned_to": user_id},
+                    {"created_by": {"$in": exp_conn_ids}} if exp_conn_ids else {"created_by": user_id},
+                ]},
+                {"$or": [
+                    {"purpose": {"$regex": search, "$options": "i"}},
+                    {"amount_str": {"$regex": search, "$options": "i"}},
+                ]}
+            ]
+        }
     else:
-        query_filter = {"$and": [query_filter, {"status": status}]}
+        query_filter["status"] = status
 
     sort_dir = 1 if sort == "asc" else -1
     expenses = await db.expenses.find(query_filter, {"_id": 0}).sort("created_at", sort_dir).to_list(500)
@@ -502,6 +432,7 @@ async def create_expense(req: CreateExpenseRequest, request: Request):
     user_name = user.get("short_name") or user.get("name", "")
     text = req.text.strip()
 
+    # Parse "250 food" format
     match = re.match(r'^(\d+(?:\.\d+)?)\s+(.*)', text)
     if not match:
         raise HTTPException(status_code=400, detail="Format: amount purpose (e.g., '250 food')")
@@ -510,18 +441,7 @@ async def create_expense(req: CreateExpenseRequest, request: Request):
 
     assigned_to = req.assigned_to
     assigned_to_name = user_name
-    if assigned_to.startswith("group:"):
-        group_id = assigned_to.split(":", 1)[1]
-        grp = await db.groups.find_one({"group_id": group_id, "status": "active"}, {"_id": 0})
-        if not grp or grp.get("scope") not in ("expenses", "both"):
-            raise HTTPException(status_code=400, detail="Invalid or inactive group")
-        is_member = grp["owner_id"] == user["user_id"] or any(
-            m.get("user_id") == user["user_id"] and m.get("accepted") for m in grp.get("members", [])
-        )
-        if not is_member:
-            raise HTTPException(status_code=403, detail="Not a member of this group")
-        assigned_to_name = grp.get("name", "Group")
-    elif assigned_to not in ("self",):
+    if assigned_to not in ("self",):
         a_user = await db.users.find_one({"user_id": assigned_to}, {"_id": 0})
         if a_user:
             assigned_to_name = a_user.get("short_name") or a_user.get("name", "")
@@ -546,7 +466,7 @@ async def create_expense(req: CreateExpenseRequest, request: Request):
 
 @api_router.put("/expenses/toggle")
 async def toggle_expenses(req: ToggleExpenseRequest, request: Request):
-    await get_current_user(request)  # auth check
+    user = await get_current_user(request)
     now = datetime.now(timezone.utc).isoformat()
     for eid in req.expense_ids:
         exp = await db.expenses.find_one({"expense_id": eid}, {"_id": 0})
@@ -559,55 +479,7 @@ async def toggle_expenses(req: ToggleExpenseRequest, request: Request):
     return {"updated": len(req.expense_ids)}
 
 
-@api_router.put("/expenses/{expense_id}/move")
-async def move_expense(expense_id: str, req: AssignToRequest, request: Request):
-    user = await get_current_user(request)
-    exp = await db.expenses.find_one({"expense_id": expense_id}, {"_id": 0})
-    if not exp:
-        raise HTTPException(status_code=404, detail="Expense not found")
-    if exp["created_by"] != user["user_id"]:
-        raise HTTPException(status_code=403, detail="Only creator can move expenses")
-    name = await _resolve_assigned_to(user, req.assigned_to)
-    if req.assigned_to.startswith("group:"):
-        gid = req.assigned_to.split(":", 1)[1]
-        grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
-        if grp and grp.get("scope") not in ("expenses", "both"):
-            raise HTTPException(status_code=400, detail="Group does not include expenses")
-    await db.expenses.update_one(
-        {"expense_id": expense_id},
-        {"$set": {"assigned_to": req.assigned_to, "assigned_to_name": name}}
-    )
-    return serialize_doc(await db.expenses.find_one({"expense_id": expense_id}, {"_id": 0}))
-
-
-@api_router.post("/expenses/{expense_id}/copy")
-async def copy_expense(expense_id: str, req: AssignToRequest, request: Request):
-    user = await get_current_user(request)
-    exp = await db.expenses.find_one({"expense_id": expense_id}, {"_id": 0})
-    if not exp:
-        raise HTTPException(status_code=404, detail="Expense not found")
-    if exp["created_by"] != user["user_id"]:
-        raise HTTPException(status_code=403, detail="Only creator can copy expenses")
-    name = await _resolve_assigned_to(user, req.assigned_to)
-    if req.assigned_to.startswith("group:"):
-        gid = req.assigned_to.split(":", 1)[1]
-        grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
-        if grp and grp.get("scope") not in ("expenses", "both"):
-            raise HTTPException(status_code=400, detail="Group does not include expenses")
-    new_exp = {
-        **{k: v for k, v in exp.items() if k != "_id"},
-        "expense_id": f"exp_{uuid.uuid4().hex[:12]}",
-        "status": "pending",
-        "updated_at": None,
-        "assigned_to": req.assigned_to,
-        "assigned_to_name": name,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await db.expenses.insert_one(new_exp)
-    return serialize_doc(await db.expenses.find_one({"expense_id": new_exp["expense_id"]}, {"_id": 0}))
-
-
-# \u2500\u2500\u2500 Invitation Routes \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+# ─── Invitation Routes ───────────────────────────────────────────────────────
 @api_router.post("/invitations")
 async def create_invitation(req: CreateInvitationRequest, request: Request):
     user = await get_current_user(request)
@@ -630,7 +502,6 @@ async def create_invitation(req: CreateInvitationRequest, request: Request):
         "to_user_id": to_user["user_id"] if to_user else None,
         "access_type": req.access_type,
         "scope": req.scope,
-        "group_ids": req.group_ids or [],
         "status": "pending",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -668,34 +539,6 @@ async def respond_invitation(invitation_id: str, req: RespondInvitationRequest, 
         {"invitation_id": invitation_id},
         {"$set": {"status": new_status, "to_user_id": user["user_id"]}}
     )
-    # On accept, auto-add user to invitation's groups (auto-accepted, owner must be inv sender)
-    if new_status == "accepted":
-        gids = inv.get("group_ids") or []
-        for gid in gids:
-            grp = await db.groups.find_one({"group_id": gid}, {"_id": 0})
-            if not grp or grp.get("status") != "active":
-                continue
-            if grp["owner_id"] != inv["from_user_id"]:
-                continue
-            existing = next((m for m in grp.get("members", []) if m.get("user_id") == user["user_id"]), None)
-            if existing:
-                if not existing.get("accepted"):
-                    await db.groups.update_one(
-                        {"group_id": gid, "members.user_id": user["user_id"]},
-                        {"$set": {"members.$.accepted": True, "members.$.joined_at": datetime.now(timezone.utc).isoformat()}}
-                    )
-                continue
-            await db.groups.update_one(
-                {"group_id": gid},
-                {"$push": {"members": {
-                    "user_id": user["user_id"],
-                    "email": user.get("email", ""),
-                    "name": user.get("short_name") or user.get("name", ""),
-                    "accepted": True,
-                    "joined_at": datetime.now(timezone.utc).isoformat(),
-                    "invited_at": inv.get("created_at"),
-                }}}
-            )
     return {"status": new_status}
 
 
@@ -706,7 +549,7 @@ async def get_connections_route(request: Request):
     return conns
 
 
-# \u2500\u2500\u2500 Search Route \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+# ─── Search Route ─────────────────────────────────────────────────────────────
 @api_router.get("/search")
 async def search_all(request: Request, q: str = ""):
     user = await get_current_user(request)
@@ -742,12 +585,296 @@ async def search_all(request: Request, q: str = ""):
     }
 
 
-# \u2500\u2500\u2500 Mount sub-routers \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-api_router.include_router(groups_router.router)
-api_router.include_router(backup_router.router)
+# ─── Backup Helpers ───────────────────────────────────────────────────────────
+BACKUP_VERSION = 1
+
+def derive_key(password: str, salt: bytes) -> bytes:
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=480000)
+    return kdf.derive(password.encode('utf-8'))
+
+def encrypt_backup(data: dict, password: str) -> str:
+    payload = json.dumps(data, ensure_ascii=False, default=str).encode('utf-8')
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    key = derive_key(password, salt)
+    aesgcm = AESGCM(key)
+    ct = aesgcm.encrypt(nonce, payload, None)
+    # Pack: version(1) + salt(16) + nonce(12) + ciphertext
+    header = BACKUP_VERSION.to_bytes(2, 'big')
+    return base64.b64encode(header + salt + nonce + ct).decode('ascii')
+
+def decrypt_backup(blob: str, password: str) -> dict:
+    raw = base64.b64decode(blob)
+    version = int.from_bytes(raw[:2], 'big')
+    salt = raw[2:18]
+    nonce = raw[18:30]
+    ct = raw[30:]
+    key = derive_key(password, salt)
+    aesgcm = AESGCM(key)
+    try:
+        plaintext = aesgcm.decrypt(nonce, ct, None)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Wrong password or corrupted backup")
+    return json.loads(plaintext.decode('utf-8'))
 
 
-# \u2500\u2500\u2500 App Config \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+# ─── Backup Models ────────────────────────────────────────────────────────────
+class CreateBackupRequest(BaseModel):
+    password: str
+
+class RestoreBackupRequest(BaseModel):
+    password: str
+    backup_id: str
+
+class SetScheduleRequest(BaseModel):
+    enabled: bool
+    password: Optional[str] = None
+    hour: int = 2  # 0-23
+
+class SetBackupPasswordRequest(BaseModel):
+    password: str
+
+
+# ─── Backup Routes ────────────────────────────────────────────────────────────
+@api_router.post("/backup/create")
+async def create_backup(req: CreateBackupRequest, request: Request):
+    user = await get_current_user(request)
+    uid = user["user_id"]
+    if len(req.password) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters")
+
+    # Collect all user data
+    tasks = await db.tasks.find(
+        {"$or": [{"created_by": uid}, {"assigned_to": uid}]}, {"_id": 0}
+    ).to_list(10000)
+    expenses = await db.expenses.find(
+        {"$or": [{"created_by": uid}, {"assigned_to": uid}]}, {"_id": 0}
+    ).to_list(10000)
+    invitations_sent = await db.invitations.find({"from_user_id": uid}, {"_id": 0}).to_list(1000)
+    invitations_recv = await db.invitations.find(
+        {"$or": [{"to_email": user["email"]}, {"to_user_id": uid}]}, {"_id": 0}
+    ).to_list(1000)
+
+    # Include user preferences in backup
+    prefs_doc = await db.user_preferences.find_one({"user_id": uid}, {"_id": 0})
+    user_prefs = prefs_doc.get("prefs", {}) if prefs_doc else {}
+
+    backup_data = {
+        "version": BACKUP_VERSION,
+        "app": "DailyAssist",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "user": serialize_doc(user),
+        "tasks": [serialize_doc(t) for t in tasks],
+        "expenses": [serialize_doc(e) for e in expenses],
+        "invitations_sent": [serialize_doc(i) for i in invitations_sent],
+        "invitations_received": [serialize_doc(i) for i in invitations_recv],
+        "preferences": user_prefs,
+    }
+
+    encrypted = encrypt_backup(backup_data, req.password)
+    backup_id = f"bkp_{uuid.uuid4().hex[:12]}"
+    size_kb = round(len(encrypted) / 1024, 1)
+
+    await db.backups.insert_one({
+        "backup_id": backup_id,
+        "user_id": uid,
+        "data": encrypted,
+        "size_kb": size_kb,
+        "task_count": len(tasks),
+        "expense_count": len(expenses),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "uploaded_to_drive": False,
+    })
+
+    # Keep only last 10 backups per user
+    all_bkps = await db.backups.find({"user_id": uid}, {"_id": 0, "backup_id": 1}).sort("created_at", -1).to_list(100)
+    if len(all_bkps) > 10:
+        old_ids = [b["backup_id"] for b in all_bkps[10:]]
+        await db.backups.delete_many({"backup_id": {"$in": old_ids}})
+
+    logger.info(f"Backup created for {uid}: {backup_id} ({size_kb}KB)")
+    return {
+        "backup_id": backup_id, "size_kb": size_kb,
+        "task_count": len(tasks), "expense_count": len(expenses),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@api_router.get("/backup/list")
+async def list_backups(request: Request):
+    user = await get_current_user(request)
+    backups = await db.backups.find(
+        {"user_id": user["user_id"]},
+        {"_id": 0, "data": 0}
+    ).sort("created_at", -1).to_list(10)
+    return [serialize_doc(b) for b in backups]
+
+
+@api_router.post("/backup/restore")
+async def restore_backup(req: RestoreBackupRequest, request: Request):
+    user = await get_current_user(request)
+    uid = user["user_id"]
+
+    bkp = await db.backups.find_one({"backup_id": req.backup_id, "user_id": uid})
+    if not bkp:
+        raise HTTPException(status_code=404, detail="Backup not found")
+
+    data = decrypt_backup(bkp["data"], req.password)
+
+    # Clear existing user data
+    await db.tasks.delete_many({"$or": [{"created_by": uid}, {"assigned_to": uid}]})
+    await db.expenses.delete_many({"$or": [{"created_by": uid}, {"assigned_to": uid}]})
+
+    # Restore tasks & expenses
+    if data.get("tasks"):
+        await db.tasks.insert_many([{**t, "_restored": True} for t in data["tasks"]])
+    if data.get("expenses"):
+        await db.expenses.insert_many([{**e, "_restored": True} for e in data["expenses"]])
+
+    # Restore preferences
+    if data.get("preferences"):
+        await db.user_preferences.update_one(
+            {"user_id": uid}, {"$set": {"user_id": uid, "prefs": data["preferences"]}}, upsert=True
+        )
+
+    logger.info(f"Backup restored for {uid}: {req.backup_id}")
+    return {
+        "message": "Backup restored successfully",
+        "tasks_restored": len(data.get("tasks", [])),
+        "expenses_restored": len(data.get("expenses", [])),
+        "preferences_restored": bool(data.get("preferences")),
+    }
+
+
+@api_router.get("/backup/schedule")
+async def get_schedule(request: Request):
+    user = await get_current_user(request)
+    sched = await db.backup_schedules.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    if not sched:
+        return {"enabled": False, "hour": 2, "has_password": False, "last_auto_backup": None}
+    return {
+        "enabled": sched.get("enabled", False),
+        "hour": sched.get("hour", 2),
+        "has_password": bool(sched.get("password")),
+        "last_auto_backup": sched.get("last_auto_backup"),
+    }
+
+
+@api_router.put("/backup/schedule")
+async def set_schedule(req: SetScheduleRequest, request: Request):
+    user = await get_current_user(request)
+    update: dict = {"user_id": user["user_id"], "enabled": req.enabled, "hour": req.hour}
+    if req.password:
+        update["password"] = req.password
+    await db.backup_schedules.update_one(
+        {"user_id": user["user_id"]}, {"$set": update}, upsert=True
+    )
+    return {"enabled": req.enabled, "hour": req.hour}
+
+
+@api_router.post("/backup/auto")
+async def trigger_auto_backup(request: Request):
+    """Called by frontend when app opens to check if auto-backup is due."""
+    user = await get_current_user(request)
+    uid = user["user_id"]
+    sched = await db.backup_schedules.find_one({"user_id": uid}, {"_id": 0})
+    if not sched or not sched.get("enabled") or not sched.get("password"):
+        return {"backed_up": False, "reason": "not_scheduled"}
+
+    last = sched.get("last_auto_backup")
+    if last:
+        last_dt = datetime.fromisoformat(last) if isinstance(last, str) else last
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - last_dt < timedelta(hours=20):
+            return {"backed_up": False, "reason": "too_recent"}
+
+    # Create auto backup
+    req_obj = CreateBackupRequest(password=sched["password"])
+    result = await create_backup(req_obj, request)
+    await db.backup_schedules.update_one(
+        {"user_id": uid},
+        {"$set": {"last_auto_backup": datetime.now(timezone.utc).isoformat()}}
+    )
+    return {"backed_up": True, "backup": result}
+
+
+# ─── Google Drive Routes (ready for OAuth credentials) ───────────────────────
+GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
+GOOGLE_CLIENT_SECRET = os.environ.get('GOOGLE_CLIENT_SECRET', '')
+GOOGLE_DRIVE_REDIRECT_URI = os.environ.get('GOOGLE_DRIVE_REDIRECT_URI', '')
+
+@api_router.get("/drive/status")
+async def drive_status(request: Request):
+    user = await get_current_user(request)
+    if not GOOGLE_CLIENT_ID:
+        return {"configured": False, "connected": False, "message": "Google Drive not configured by admin"}
+    creds = await db.drive_credentials.find_one({"user_id": user["user_id"]}, {"_id": 0, "access_token": 0, "refresh_token": 0, "client_secret": 0})
+    return {"configured": True, "connected": bool(creds), "email": creds.get("email") if creds else None}
+
+
+@api_router.get("/drive/connect")
+async def connect_drive(request: Request):
+    user = await get_current_user(request)
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=501, detail="Google Drive not configured")
+    try:
+        from google_auth_oauthlib.flow import Flow
+        flow = Flow.from_client_config(
+            {"web": {
+                "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "redirect_uris": [GOOGLE_DRIVE_REDIRECT_URI],
+            }},
+            scopes=['https://www.googleapis.com/auth/drive.file'],
+            redirect_uri=GOOGLE_DRIVE_REDIRECT_URI,
+        )
+        url, _ = flow.authorization_url(
+            access_type='offline', include_granted_scopes='true',
+            prompt='consent', state=user["user_id"],
+        )
+        return {"authorization_url": url}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/drive/callback")
+async def drive_callback(code: str, state: str):
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=501, detail="Google Drive not configured")
+    try:
+        from google_auth_oauthlib.flow import Flow
+        flow = Flow.from_client_config(
+            {"web": {
+                "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "redirect_uris": [GOOGLE_DRIVE_REDIRECT_URI],
+            }},
+            scopes=None, redirect_uri=GOOGLE_DRIVE_REDIRECT_URI,
+        )
+        flow.fetch_token(code=code)
+        creds = flow.credentials
+        await db.drive_credentials.update_one(
+            {"user_id": state},
+            {"$set": {
+                "user_id": state, "access_token": creds.token,
+                "refresh_token": creds.refresh_token, "token_uri": creds.token_uri,
+                "client_id": creds.client_id, "client_secret": creds.client_secret,
+                "scopes": list(creds.scopes or []),
+                "expiry": creds.expiry.isoformat() if creds.expiry else None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }},
+            upsert=True,
+        )
+        frontend_url = os.environ.get('FRONTEND_URL', '')
+        return RedirectResponse(url=f"{frontend_url}/(tabs)/profile?drive_connected=true")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ─── App Config ───────────────────────────────────────────────────────────────
 app.include_router(api_router)
 
 app.add_middleware(
@@ -757,7 +884,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
