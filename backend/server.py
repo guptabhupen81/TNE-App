@@ -875,6 +875,12 @@ async def drive_callback(code: str, state: str):
 
 
 # ─── App Config ───────────────────────────────────────────────────────────────
+@api_router.get("/health")
+async def health():
+    # Used by AWS to check the container is alive (no login, no database call)
+    return {"status": "ok"}
+
+
 app.include_router(api_router)
 
 app.add_middleware(
