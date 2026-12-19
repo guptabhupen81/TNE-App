@@ -10,7 +10,7 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.dailyassist.tjxg1a"
+      "bundleIdentifier": "in.bgconnect.dailyassist"
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +18,7 @@
         "backgroundColor": "#000"
       },
       "edgeToEdgeEnabled": true,
-      "package": "app.emergent.assistmanageappb6ae5e43"
+      "package": "in.bgconnect.dailyassist"
     },
     "web": {
       "bundler": "metro",
@@ -35,9 +35,7 @@
           "resizeMode": "contain",
           "backgroundColor": "#000"
         }
-      ],
-      "expo-font",
-      "@react-native-community/datetimepicker"
+      ]
     ],
     "experiments": {
       "typedRoutes": true
