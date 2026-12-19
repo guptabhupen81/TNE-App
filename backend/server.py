@@ -141,9 +141,60 @@ class RespondInvitationRequest(BaseModel):
 
 
 # ─── Auth Routes ──────────────────────────────────────────────────────────────
+# ─── Sign-in abuse protection ─────────────────────────────────────────────────
+OTP_DAILY_CAP = int(os.environ.get("OTP_DAILY_CAP", "80"))          # Resend free plan allows 100/day
+OTP_PER_IP_PER_HOUR = int(os.environ.get("OTP_PER_IP_PER_HOUR", "10"))
+OTP_VERIFY_FAILS_PER_10MIN = 10
+DISPOSABLE_DOMAINS = {
+    "1secmail.com", "1secmail.org", "1secmail.net", "esiix.com", "wwjmp.com", "xojxe.com", "yoggm.com",
+    "kzccv.com", "qiott.com", "vjuum.com", "laafd.com", "txcct.com", "dpptd.com", "icznn.com", "ezztt.com",
+    "guerrillamail.com", "guerrillamail.net", "guerrillamail.org", "guerrillamail.biz", "guerrillamail.de",
+    "guerrillamailblock.com", "sharklasers.com", "grr.la", "pokemail.net", "spam4.me",
+    "mailinator.com", "mailinator.net", "tempmail.com", "temp-mail.org", "temp-mail.io", "tempmail.net",
+    "tempr.email", "10minutemail.com", "10minutemail.net", "20minutemail.com", "yopmail.com", "yopmail.net",
+    "yopmail.fr", "getnada.com", "nada.email", "trashmail.com", "trashmail.net", "trashmail.de",
+    "dispostable.com", "maildrop.cc", "throwawaymail.com", "fakeinbox.com", "mohmal.com", "emailondeck.com",
+    "mintemail.com", "mailnesia.com", "burnermail.io", "moakt.com", "tmpmail.org", "tmpmail.net",
+    "discard.email", "spamgourmet.com", "mytemp.email", "tempinbox.com", "mail.tm", "inboxkitten.com",
+    "emailfake.com", "fakemail.net", "generator.email", "harakirimail.com", "mailcatch.com", "mailsac.com",
+    "tmail.ws", "tempail.com", "temporary-mail.net", "luxusmail.org", "cs.email", "dropmail.me",
+}
+DISPOSABLE_DOMAINS |= {d.strip().lower() for d in os.environ.get("EXTRA_BLOCKED_DOMAINS", "").split(",") if d.strip()}
+
+
+def _is_disposable(domain: str) -> bool:
+    domain = domain.lower()
+    return any(domain == d or domain.endswith("." + d) for d in DISPOSABLE_DOMAINS)
+
+
+def _client_ip(request: Request) -> str:
+    # Behind the AWS load balancer the real client address is the LAST entry (earlier ones can be faked)
+    parts = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+    if parts:
+        return parts[-1]
+    return request.client.host if request.client else "unknown"
+
+
 @api_router.post("/auth/send-otp")
-async def send_otp(req: SendOTPRequest):
+async def send_otp(req: SendOTPRequest, request: Request):
     email = req.email
+    now = datetime.now(timezone.utc)
+
+    if _is_disposable(email.rsplit("@", 1)[-1]):
+        raise HTTPException(status_code=400, detail="Please use a permanent email address. Temporary email services are not supported.")
+
+    ip = _client_ip(request)
+    ip_recent = await db.otp_codes.count_documents(
+        {"ip": ip, "created_at": {"$gte": (now - timedelta(hours=1)).isoformat()}})
+    if ip_recent >= OTP_PER_IP_PER_HOUR:
+        logger.warning(f"OTP blocked: too many requests from {ip}")
+        raise HTTPException(status_code=429, detail="Too many requests from this device. Please try again later.")
+
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    sent_today = await db.otp_codes.count_documents({"created_at": {"$gte": day_start}})
+    if sent_today >= OTP_DAILY_CAP:
+        logger.warning(f"OTP daily cap reached ({sent_today}/{OTP_DAILY_CAP})")
+        raise HTTPException(status_code=429, detail="We are receiving a lot of sign-in requests right now. Please try again in a few hours.")
 
     # Simple abuse limit: max 5 codes per email in 10 minutes
     since = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
@@ -161,6 +212,7 @@ async def send_otp(req: SendOTPRequest):
         "otp": otp,
         "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "used": False,
+        "ip": ip,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     inserted = await db.otp_codes.insert_one(doc)
@@ -185,6 +237,8 @@ async def send_otp(req: SendOTPRequest):
         # Do not keep a code the user never received, and do NOT pretend it was sent
         await db.otp_codes.delete_one({"_id": inserted.inserted_id})
         logger.error(f"Resend failed for {email} (sender={SENDER_EMAIL}): {e}")
+        if "quota" in str(e).lower():
+            raise HTTPException(status_code=503, detail="Our email service has reached its limit for today. Please try again later.")
         raise HTTPException(status_code=502, detail="We could not send the verification email. Please try again later.")
 
     logger.info(f"OTP email sent to {email}")
@@ -193,10 +247,15 @@ async def send_otp(req: SendOTPRequest):
 
 @api_router.post("/auth/verify-otp")
 async def verify_otp(req: VerifyOTPRequest):
+    since = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    fails = await db.otp_attempts.count_documents({"email": req.email, "created_at": {"$gte": since}})
+    if fails >= OTP_VERIFY_FAILS_PER_10MIN:
+        raise HTTPException(status_code=429, detail="Too many wrong codes. Please wait 10 minutes and request a new code.")
     otp_doc = await db.otp_codes.find_one(
         {"email": req.email, "otp": req.otp, "used": False}, {"_id": 0}
     )
     if not otp_doc:
+        await db.otp_attempts.insert_one({"email": req.email, "created_at": datetime.now(timezone.utc).isoformat()})
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
     # Check expiry (10 minutes)
     expires_at = otp_doc.get("expires_at", "")
